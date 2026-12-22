@@ -4901,6 +4901,9 @@ function cleanBaseOptionLabel(option = "", destination = "") {
   const destinationKey = normalizeIntakePlace(destination);
   if (!key || key === destinationKey || key.length < 3) return "";
   if (/^(?:city|town|municipality|province|island|area|region|philippines)$/.test(key)) return "";
+  if (key === normalizeIntakePlace(String(destination || "").split(",")[0])) return "";
+  // Place search also returns institutions named after the city; nobody stays in an archdiocese.
+  if (/\b(?:archdiocese|diocese|parish|cathedral|church|temple|university|college|school|institute|hospital|places|corporation|inc|company|office|government|council|station|airport|cemetery)\b/i.test(raw)) return "";
   return titleCaseIntakeValue(raw);
 }
 
@@ -4967,7 +4970,7 @@ function buildBaseAreaQuestionForDestination(tripContext = {}) {
   const options = Array.isArray(tripContext.baseAreaOptions)
     ? tripContext.baseAreaOptions.map((item) => cleanBaseOptionLabel(item, destination)).filter(Boolean)
     : [];
-  if (options.length) {
+  if (options.length >= 2) {
     return `Where do you want to stay in ${destination} — ${options.slice(0, 5).join(", ")}, or somewhere else?`;
   }
   return `Which area of ${destination} do you want to stay in?`;
@@ -5042,7 +5045,8 @@ function buildGroupedMissingFieldsQuestion(tripContext = {}) {
   if (!localTrip && !tripContext.transportMode) {
     fields.push({ key: "transport", label: "Transport", question: buildTransportQuestionForDestination(tripContext) });
   }
-  if (!localTrip && !tripContext.baseArea && tripContext.noHotelYet !== true) {
+  const asksBaseArea = fields.some((field) => field.key === "destination_sub_area");
+  if (!localTrip && !asksBaseArea && !tripContext.baseArea && tripContext.noHotelYet !== true) {
     fields.push({ key: "base", label: "Base area", question: buildBaseAreaQuestionForDestination(tripContext) });
   }
 
@@ -8001,6 +8005,7 @@ module.exports = {
   rollPastTripDatesForward,
   buildCanonicalIntakeBlueprintReply,
   buildDestinationSwitchPrompt,
+  buildGroupedMissingFieldsQuestion,
   buildTripSwitchFreshDetailsQuestion,
   detectDestinationSwitch,
   extractKnownMustVisitsFromText,

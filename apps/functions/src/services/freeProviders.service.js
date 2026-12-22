@@ -1,5 +1,7 @@
 "use strict";
 
+const { isLikelyStop, simplerNames, stripBaseWords } = require("../utils/placeNames");
+
 const CACHE_TTL_MS = Number(process.env.FREE_PROVIDER_CACHE_TTL_MS) || 5 * 60_000;
 const CACHE_MAX_ITEMS = 250;
 const cache = new Map();
@@ -175,81 +177,50 @@ function optionalCoord(value, max) {
   return Number.isFinite(n) && Math.abs(n) <= max ? n : null;
 }
 
-function words(text) {
-  return String(text || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().match(/[a-z0-9]+/g) || [];
-}
+const MAX_BOXED_LOOKUPS = 7;
 
-const GENERIC_PLACE_WORDS = new Set([
-  "the", "and", "public", "market", "beach", "resort", "hotel", "inn", "city", "town", "park", "island",
-  "restaurant", "cafe", "bar", "street", "road", "boulevard", "mall", "church", "falls", "bay", "port", "pier",
-  "terminal", "station", "airport", "center", "centre", "plaza", "proper",
-]);
-
-// "Kermit Siargao" with base "Siargao, Philippines" -> "Kermit": Nominatim finds nothing
-// when a stop name carries the trip area's words. Not when only generic words would
-// remain ("General Luna Public Market" -> "Public Market" matches any market nearby).
-function stripBaseWords(query, base) {
-  const drop = new Set(words(base).filter((w) => w.length > 2));
-  if (!drop.size) return "";
-  const kept = String(query || "").trim().split(/\s+/).filter((part) => {
-    const w = words(part);
-    return !w.length || !w.every((x) => drop.has(x));
-  });
-  const text = kept.join(" ").replace(/^[\s,.-]+|[\s,.-]+$/g, "");
-  const distinctive = words(text).some((w) => w.length > 1 && !GENERIC_PLACE_WORDS.has(w));
-  return distinctive && text.toLowerCase() !== String(query || "").trim().toLowerCase() ? text : "";
-}
-
-const PLACE_TYPE_WORDS = new Set([
-  "restaurant", "cafe", "coffee", "bar", "grill", "bakery", "hotel", "resort", "inn", "hostel", "mall", "market",
-  "church", "museum", "park", "garden", "gardens", "beach", "falls", "club", "pub",
-]);
-
-// "Bo's Coffee Capital" -> "Bo's Coffee": a trailing branch or area name that map data
-// rarely has. Only when what remains still ends in a kind of place.
-function dropBranchWord(query) {
-  const parts = String(query || "").trim().split(/\s+/);
-  if (parts.length < 3) return "";
-  const last = words(parts[parts.length - 1])[0] || "";
-  const kept = parts.slice(0, -1);
-  const newLast = words(kept[kept.length - 1])[0] || "";
-  if (GENERIC_PLACE_WORDS.has(last) || PLACE_TYPE_WORDS.has(last) || !PLACE_TYPE_WORDS.has(newLast)) return "";
-  const text = kept.join(" ");
-  return words(text).some((w) => w.length > 1 && !GENERIC_PLACE_WORDS.has(w) && !PLACE_TYPE_WORDS.has(w)) ? text : "";
+function squaredDistance(place, lat, lon) {
+  return (place.location.lat - lat) ** 2 + (place.location.lng - lon) ** 2;
 }
 
 /**
- * One-shot geocode of a named stop, at most 4 Nominatim calls: a box around the
- * trip base, the same box without the base's words, then without a trailing
- * branch name, then anywhere.
+ * One-shot geocode of a named stop. Inside a box around the trip base it tries the
+ * full name, then the simpler names from placeNames.js; last, the full name anywhere.
  */
 async function geocodePlace(query, { lat, lon, limit = 5, base = "" } = {}) {
   const latitude = optionalCoord(lat, 90);
   const longitude = optionalCoord(lon, 180);
-  const stripped = stripBaseWords(query, String(base || "").slice(0, 200));
-  if (latitude !== null && longitude !== null) {
-    const viewbox = [
-      longitude - GEOCODE_BIAS_DEG,
-      latitude + GEOCODE_BIAS_DEG,
-      longitude + GEOCODE_BIAS_DEG,
-      latitude - GEOCODE_BIAS_DEG,
-    ].map((n) => n.toFixed(3)).join(",");
-    const near = await nominatimSearch(query, limit, { viewbox });
-    if (near.length) return near;
-    if (stripped) {
-      const nearStripped = await nominatimSearch(stripped, limit, { viewbox });
-      if (nearStripped.length) return nearStripped;
-    }
-    const shorter = dropBranchWord(stripped || query);
-    if (shorter) {
-      const nearShorter = await nominatimSearch(shorter, limit, { viewbox });
-      if (nearShorter.length) return nearShorter;
-    }
-    return nominatimSearch(query, limit);
+  const area = String(base || "").slice(0, 200);
+  if (latitude === null || longitude === null) {
+    const anywhere = await nominatimSearch(query, limit);
+    const stripped = stripBaseWords(query, area);
+    if (anywhere.length || !stripped) return anywhere;
+    return nominatimSearch(stripped, limit);
   }
-  const anywhere = await nominatimSearch(query, limit);
-  if (anywhere.length || !stripped) return anywhere;
-  return nominatimSearch(stripped, limit);
+
+  const viewbox = [
+    longitude - GEOCODE_BIAS_DEG,
+    latitude + GEOCODE_BIAS_DEG,
+    longitude + GEOCODE_BIAS_DEG,
+    latitude - GEOCODE_BIAS_DEG,
+  ].map((n) => n.toFixed(3)).join(",");
+  const near = await nominatimSearch(query, limit, { viewbox });
+  if (near.length) return near;
+
+  let left = MAX_BOXED_LOOKUPS - 1;
+  for (const { names, check } of simplerNames(query, area)) {
+    const hits = [];
+    for (const name of names) {
+      if (left <= 0) break;
+      left -= 1;
+      const found = await nominatimSearch(name, limit, { viewbox });
+      hits.push(...(check ? found.filter((place) => isLikelyStop(query, area, place)) : found));
+    }
+    // "Rizal Park and National Museum": the two are side by side, so the hit nearest the base is the right one.
+    if (names.length > 1) hits.sort((x, y) => squaredDistance(x, latitude, longitude) - squaredDistance(y, latitude, longitude));
+    if (hits.length) return hits;
+  }
+  return nominatimSearch(query, limit);
 }
 
 async function reverseGeocode(lat, lon) {

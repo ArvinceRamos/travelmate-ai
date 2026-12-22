@@ -7,7 +7,10 @@ import { itineraryStops } from "../../utils/itineraryParse.js";
 import { buildMapGeo, readMapGeo, resolveTripPlaces, stopQueries, usableFuzzyHits } from "./tripGeo.js";
 
 const CACHE_MAX_ITEMS = 300;
+const FALLBACK_TIMEOUT_MS = 6000;
+const FALLBACK_PAUSE_MS = 2 * 60 * 1000;
 const lookups = new Map();
+let fallbackPausedUntil = 0;
 
 async function lookup(query, { center, base }) {
   let backendFailed = false;
@@ -27,8 +30,15 @@ async function lookup(query, { center, base }) {
   } catch {
     backendFailed = true;
   }
-  const result = await placesTextSearch({ query, center, maxResultCount: 5 });
-  if (!result.ok) throw new Error(result.reason || "lookup-failed");
+  // Photon can hang or be down; the main lookup's "no match" then stands on its own.
+  const result = Date.now() < fallbackPausedUntil
+    ? { ok: false }
+    : await placesTextSearch({ query, center, maxResultCount: 5, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) });
+  if (!result.ok) {
+    if (Date.now() >= fallbackPausedUntil) fallbackPausedUntil = Date.now() + FALLBACK_PAUSE_MS;
+    if (backendFailed) throw new Error("lookup-failed");
+    return [];
+  }
   const hits = usableFuzzyHits(query, result.places, { center, base });
   // "No match" is stored for good, so only report it when the main lookup really answered.
   if (!hits.length && backendFailed) throw new Error("lookup-failed");

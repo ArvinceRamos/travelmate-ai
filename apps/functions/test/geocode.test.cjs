@@ -51,8 +51,9 @@ test("geocodePlace falls back to an unbounded search when the box has no match",
   const mock = mockNominatim((url) => (url.searchParams.has("viewbox") ? [] : [row("Far Away Falls", 10.3, 123.9)]));
   try {
     const places = await providers.geocodePlace("Far Away Falls", { lat: 16.4, lon: 120.6 });
-    assert.equal(mock.urls.length, 2);
-    assert.equal(mock.urls[1].searchParams.has("viewbox"), false);
+    assert.equal(mock.urls.at(-1).searchParams.has("viewbox"), false);
+    assert.equal(mock.urls.at(-1).searchParams.get("q"), "Far Away Falls");
+    assert.equal(mock.urls.filter((u) => !u.searchParams.has("viewbox")).length, 1);
     assert.equal(places[0].name, "Far Away Falls");
   } finally {
     mock.restore();
@@ -121,7 +122,7 @@ test("geocodePlace retries without the trip base's words, at most 3 calls", asyn
   }
 });
 
-test("geocodePlace does not strip when nothing is left or no base is given", async () => {
+test("geocodePlace never searches for the trip base or generic words alone", async () => {
   const mock = mockNominatim(() => []);
   try {
     await providers.geocodePlace("Siargao", { lat: 9.79, lon: 126.16, base: "Siargao Island" });
@@ -129,7 +130,7 @@ test("geocodePlace does not strip when nothing is left or no base is given", asy
     await providers.geocodePlace("General Luna Public Market", { lat: 9.79, lon: 126.16, base: "General Luna, Siargao" });
     assert.deepEqual(mock.urls.map((u) => u.searchParams.get("q")), [
       "Siargao", "Siargao",
-      "Cloud 9 Siargao", "Cloud 9 Siargao",
+      "Cloud 9 Siargao", "Cloud 9", "Cloud", "Cloud 9 Siargao",
       "General Luna Public Market", "General Luna Public Market",
     ]);
   } finally {
@@ -147,6 +148,46 @@ test("geocodePlace drops a trailing branch name before searching everywhere", as
     );
     assert.equal(places[0].name, "Bo's Coffee");
   } finally {
+    mock.restore();
+  }
+});
+
+test("stop names written for people are looked up by the place they contain", async () => {
+  const known = {
+    "National Museum of Fine Arts": [row("National Museum of Fine Arts", 14.587, 120.981)],
+    "Rizal Park": [row("Rizal Park", 14.423, 121.006)],
+    "Fort Santiago": [row("Fort Santiago", 14.594, 120.971)],
+    Binondo: [row("Binondo", 14.6, 120.974)],
+    "Quiapo Church": [row("Quiapo Church", 14.599, 120.984)],
+    Bambike: [row("Bambike", 14.59, 120.975)],
+    "The Curator": [row("The Curator", 14.554, 121.018)],
+    Ilustrado: [{ ...row("Ilustrado Road", 14.526, 121.051), type: "service" }, { ...row("Ilustrado", 14.588, 120.977), type: "restaurant" }],
+    "Barbara's": [{ ...row("Santa Barbara Street", 14.348, 121.062), type: "residential" }, { ...row("Barbara’s Casa Manila", 14.589, 120.975), type: "restaurant" }],
+    Kultura: [row("Kultura", 14.535, 120.982)],
+    "Manila Baywalk": [row("Manila Baywalk", 14.57, 120.982)],
+  };
+  const mock = mockNominatim((url) => known[url.searchParams.get("q")] || []);
+  // The queue allows one request per second; the names matter here, not the pace.
+  const realSetTimeout = global.setTimeout;
+  global.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 8000 ? ms : 0, ...args);
+  const find = async (q) => (await providers.geocodePlace(q, { lat: 14.5904, lon: 120.9804, base: "Manila, Philippines" }))[0]?.name;
+  try {
+    assert.equal(await find("Rizal Park and National Museum of Fine Arts"), "National Museum of Fine Arts", "nearest of the two");
+    assert.equal(await find("Intramuros Walled City and Fort Santiago"), "Fort Santiago");
+    assert.equal(await find("Binondo Walking Tour"), "Binondo");
+    assert.equal(await find("Quiapo Church and Market"), "Quiapo Church");
+    assert.equal(await find("Bambike Ecotours Intramuros"), "Bambike");
+    assert.equal(await find("The Curator Coffee & Cocktails"), "The Curator");
+    assert.equal(await find("Café Ilustrado"), "Ilustrado", "never a road");
+    assert.equal(await find("Barbara's Heritage Restaurant"), "Barbara’s Casa Manila");
+    assert.equal(await find("Souvenir Shopping at Silay or Kultura"), "Kultura");
+    assert.equal(await find("Manila Bay Sunset Walk"), "Manila Baywalk");
+    assert.equal(await find("Unknown Rooftop Lounge"), undefined);
+    mock.urls.length = 0;
+    await find("One Two Three Four Five Six Seven Eight Nine");
+    assert.ok(mock.urls.length <= 8, `${mock.urls.length} calls`);
+  } finally {
+    global.setTimeout = realSetTimeout;
     mock.restore();
   }
 });

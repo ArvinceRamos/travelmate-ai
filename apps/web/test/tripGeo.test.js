@@ -104,7 +104,7 @@ test("misses from an older resolver are dropped on read so they are retried once
       v: 1,
       places: [
         { k: "kermit siargao", q: "Kermit Siargao", missing: true },
-        { k: "general luna public market", q: "General Luna Public Market", missing: true, r: 3 },
+        { k: "general luna public market", q: "General Luna Public Market", missing: true, r: 4 },
         { k: "cloud 9", q: "Cloud 9", lat: 9.81, lng: 126.17, name: "Cloud 9" },
       ],
     },
@@ -133,7 +133,7 @@ test("misses from an older resolver are dropped on read so they are retried once
     k: "kermit siargao",
     q: "Kermit Siargao",
     missing: true,
-    r: 3,
+    r: 4,
   });
 });
 
@@ -225,16 +225,16 @@ test("stored wrong matches are looked up again; manual pins are kept", () => {
 test("mergeMapGeo never loses a found place or a manual pin", () => {
   const geo = (places) => ({ v: 1, anchor: null, places });
   const stored = geo([
-    { k: "a", q: "A", lat: 1, lng: 1, name: "A", manual: true, r: 3 },
-    { k: "b", q: "B", lat: 2, lng: 2, name: "B", r: 3 },
-    { k: "c", q: "C", missing: true, r: 3 },
+    { k: "a", q: "A", lat: 1, lng: 1, name: "A", manual: true, r: 4 },
+    { k: "b", q: "B", lat: 2, lng: 2, name: "B", r: 4 },
+    { k: "c", q: "C", missing: true, r: 4 },
     { k: "old", q: "Old", lat: 9, lng: 9, name: "Wrong", r: 2 },
   ]);
   const merged = mergeMapGeo(stored, geo([
-    { k: "a", q: "A", lat: 5, lng: 5, name: "Z", r: 3 },
-    { k: "b", q: "B", missing: true, r: 3 },
-    { k: "c", q: "C", lat: 3, lng: 3, name: "C", manual: true, r: 3 },
-    { k: "old", q: "Old", missing: true, r: 3 },
+    { k: "a", q: "A", lat: 5, lng: 5, name: "Z", r: 4 },
+    { k: "b", q: "B", missing: true, r: 4 },
+    { k: "c", q: "C", lat: 3, lng: 3, name: "C", manual: true, r: 4 },
+    { k: "old", q: "Old", missing: true, r: 4 },
   ]));
   const by = Object.fromEntries(merged.places.map((p) => [p.k, p]));
   assert.equal(by.a.lat, 1);

@@ -15,7 +15,7 @@
 import { placeKey } from "../../utils/itineraryParse.js";
 
 export const MAP_GEO_VERSION = 1;
-export const RESOLVER_VERSION = 3;
+export const RESOLVER_VERSION = 4;
 const NEAR_BASE_KM = 150;
 const MIN_TRIP_RADIUS_KM = 150;
 const OUTLIER_FACTOR = 4;

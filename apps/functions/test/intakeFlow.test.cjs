@@ -102,3 +102,14 @@ test("a past date the model chose for a year-less user date moves to next year",
   const typedYear = rollPastTripDatesForward(decision, [{ role: "user", content: "May 25-27, 2026" }], "2026-10-15");
   assert.equal(typedYear.tripContext.date, "2026-05-25");
 });
+
+test("the base area is asked once, without institutions as options", () => {
+  const { buildGroupedMissingFieldsQuestion } = require("../src/services/intake.controller");
+  const question = buildGroupedMissingFieldsQuestion({
+    destination: "Manila", country: "Philippines", days: 3, date: "2027-01-03", travelers: "Couple", budget: "mid-range",
+    origin: "Cebu", startTime: "08:00", transportMode: "flight + local transfer",
+    baseAreaOptions: ["Manila", "Del Valle Places", "Roman Catholic Archdiocese of Manila", "University of the City of Manila", "Manila Cathedral"],
+  });
+  assert.equal((question.match(/stay in/g) || []).length, 1, question);
+  assert.doesNotMatch(question, /Archdiocese|University|Cathedral|Del Valle/);
+});
