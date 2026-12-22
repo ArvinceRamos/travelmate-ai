@@ -4,17 +4,18 @@
 // mapGeo = {
 //   v: 1,
 //   anchor: { label, lat, lng } | { label, missing: true },
-//   places: [{ k, q, lat, lng, name } | { k, q, missing: true, r }],
+//   places: [{ k, q, lat, lng, name, r, manual? } | { k, q, missing: true, r }],
 // }
-// `r` is the resolver version that gave up on a place; misses from an older
-// resolver are dropped on read so the current one retries them once.
+// `r` is the resolver version that looked a place up. On read, misses and doubtful
+// matches from an older resolver are dropped so the current one retries them once.
+// `manual` marks a pin the traveller placed; nothing automatic may replace it.
 // `k` is placeKey(query); stops look their coordinates up by that key, so the
 // same place on several days is geocoded once and edits only resolve new text.
 
 import { placeKey } from "../../utils/itineraryParse.js";
 
 export const MAP_GEO_VERSION = 1;
-export const RESOLVER_VERSION = 2;
+export const RESOLVER_VERSION = 3;
 const NEAR_BASE_KM = 150;
 const MIN_TRIP_RADIUS_KM = 150;
 const OUTLIER_FACTOR = 4;
@@ -41,10 +42,12 @@ export function readMapGeo(itinerary) {
   if (raw?.v === MAP_GEO_VERSION) {
     for (const p of Array.isArray(raw.places) ? raw.places : []) {
       if (!p?.k) continue;
+      const current = (Number(p.r) || 1) >= RESOLVER_VERSION;
       if (p.missing) {
-        if ((Number(p.r) || 1) >= RESOLVER_VERSION) places[p.k] = { q: p.q || "", missing: true };
+        if (current) places[p.k] = { q: p.q || "", missing: true };
+      } else if (isNum(p.lat) && isNum(p.lng) && (p.manual || current || isPlausibleHit(p.q, p.name, raw.anchor?.label))) {
+        places[p.k] = { q: p.q || "", lat: p.lat, lng: p.lng, name: p.name || "", ...(p.manual ? { manual: true } : {}) };
       }
-      else if (isNum(p.lat) && isNum(p.lng)) places[p.k] = { q: p.q || "", lat: p.lat, lng: p.lng, name: p.name || "" };
     }
     const a = raw.anchor;
     if (a?.label && (a.missing || (isNum(a.lat) && isNum(a.lng)))) anchor = a;
@@ -54,7 +57,7 @@ export function readMapGeo(itinerary) {
     const k = placeKey(s?.label);
     const lat = Number(s?.location?.lat);
     const lng = Number(s?.location?.lng);
-    if (k && !places[k] && isNum(lat) && isNum(lng)) {
+    if (k && !places[k] && isNum(lat) && isNum(lng) && (lat || lng)) {
       places[k] = { q: String(s.label), lat, lng, name: String(s.label) };
     }
   }
@@ -80,9 +83,30 @@ export function buildMapGeo({ anchor, places, queries }) {
   for (const [k, q] of queries) {
     const p = places[k];
     if (!p) continue;
-    list.push(p.missing ? { k, q, missing: true, r: RESOLVER_VERSION } : { k, q, lat: p.lat, lng: p.lng, name: p.name || "" });
+    list.push(
+      p.missing
+        ? { k, q, missing: true, r: RESOLVER_VERSION }
+        : { k, q, lat: p.lat, lng: p.lng, name: p.name || "", r: RESOLVER_VERSION, ...(p.manual ? { manual: true } : {}) }
+    );
   }
   return { v: MAP_GEO_VERSION, anchor: anchor || null, places: list };
+}
+
+/**
+ * Combine what is stored with a new lookup. Two lookups of one trip can overlap
+ * (after saving, and on the map page), so a partial one must not erase places the
+ * other found, and a manual pin always wins.
+ */
+export function mergeMapGeo(stored, incoming) {
+  if (stored?.v !== MAP_GEO_VERSION) return incoming;
+  const byKey = new Map((stored.places || []).map((p) => [p.k, p]));
+  for (const p of incoming.places || []) {
+    const old = byKey.get(p.k);
+    if (old?.manual && !p.manual) continue;
+    if (old && !old.missing && p.missing && (Number(old.r) || 1) >= RESOLVER_VERSION) continue;
+    byKey.set(p.k, p);
+  }
+  return { ...incoming, anchor: incoming.anchor || stored.anchor || null, places: [...byKey.values()] };
 }
 
 function median(values) {
@@ -152,6 +176,32 @@ function strongMatch(p) {
 }
 
 /**
+ * Whether a fuzzy search hit can be the stop: its name must share a distinctive
+ * word with the stop, ignoring place types and the trip area's own words, so
+ * "The Distillery Cebu" is never pinned on "Cebu City Philippines Temple".
+ */
+export function isPlausibleHit(query, name, base = "") {
+  const nameWords = placeKey(name).split(" ").filter(Boolean);
+  // Names in another script cannot be compared; leave them to the geocoder.
+  if (!nameWords.length || !placeKey(query)) return true;
+  const baseWords = new Set(placeKey(base).split(" "));
+  const all = placeKey(query).split(" ").filter((w) => w.length > 1);
+  const distinctive = all.filter((w) => !GENERIC_WORDS.has(w) && !baseWords.has(w));
+  const wanted = distinctive.length ? distinctive : all;
+  const same = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5));
+  return wanted.some((w) => nameWords.some((n) => same(w, n)));
+}
+
+/** Fuzzy (Photon) hits worth using: a plausible name, near the trip or clearly the stop itself. */
+export function usableFuzzyHits(query, hits = [], { center = null, base = "" } = {}) {
+  return hits.filter(
+    (h) =>
+      isPlausibleHit(query, h.name, base) &&
+      (!center || distanceKm(center, h.position) <= NEAR_BASE_KM || strongMatch({ q: query, name: h.name }))
+  );
+}
+
+/**
  * Keys whose location is far outside the area the rest of the trip covers
  * (usually a same-name place in another region). The area is the median
  * centre of the resolved stops with a radius of 4× the median distance,
@@ -159,7 +209,7 @@ function strongMatch(p) {
  * (e.g. the departure airport on another island) are kept.
  */
 export function tripOutlierKeys(places = {}, keys = []) {
-  const pts = keys.map((k) => [k, places[k]]).filter(([, p]) => p && !p.missing);
+  const pts = keys.map((k) => [k, places[k]]).filter(([, p]) => p && !p.missing && !p.manual);
   if (pts.length < 3) return new Set();
   const centre = { lat: median(pts.map(([, p]) => p.lat)), lng: median(pts.map(([, p]) => p.lng)) };
   const dists = pts.map(([k, p]) => [k, p, distanceKm(centre, p)]);

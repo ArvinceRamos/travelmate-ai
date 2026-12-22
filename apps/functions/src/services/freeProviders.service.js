@@ -136,6 +136,7 @@ async function nominatimSearch(query, limit = 5, { viewbox = "" } = {}) {
     q: text,
     addressdetails: "1",
     limit: String(boundedLimit),
+    "accept-language": "en",
   });
   if (viewbox) {
     params.set("viewbox", viewbox);
@@ -199,9 +200,28 @@ function stripBaseWords(query, base) {
   return distinctive && text.toLowerCase() !== String(query || "").trim().toLowerCase() ? text : "";
 }
 
+const PLACE_TYPE_WORDS = new Set([
+  "restaurant", "cafe", "coffee", "bar", "grill", "bakery", "hotel", "resort", "inn", "hostel", "mall", "market",
+  "church", "museum", "park", "garden", "gardens", "beach", "falls", "club", "pub",
+]);
+
+// "Bo's Coffee Capital" -> "Bo's Coffee": a trailing branch or area name that map data
+// rarely has. Only when what remains still ends in a kind of place.
+function dropBranchWord(query) {
+  const parts = String(query || "").trim().split(/\s+/);
+  if (parts.length < 3) return "";
+  const last = words(parts[parts.length - 1])[0] || "";
+  const kept = parts.slice(0, -1);
+  const newLast = words(kept[kept.length - 1])[0] || "";
+  if (GENERIC_PLACE_WORDS.has(last) || PLACE_TYPE_WORDS.has(last) || !PLACE_TYPE_WORDS.has(newLast)) return "";
+  const text = kept.join(" ");
+  return words(text).some((w) => w.length > 1 && !GENERIC_PLACE_WORDS.has(w) && !PLACE_TYPE_WORDS.has(w)) ? text : "";
+}
+
 /**
- * One-shot geocode of a named stop, at most 3 Nominatim calls: a box around the
- * trip base, the same box without the base's words, then anywhere.
+ * One-shot geocode of a named stop, at most 4 Nominatim calls: a box around the
+ * trip base, the same box without the base's words, then without a trailing
+ * branch name, then anywhere.
  */
 async function geocodePlace(query, { lat, lon, limit = 5, base = "" } = {}) {
   const latitude = optionalCoord(lat, 90);
@@ -219,6 +239,11 @@ async function geocodePlace(query, { lat, lon, limit = 5, base = "" } = {}) {
     if (stripped) {
       const nearStripped = await nominatimSearch(stripped, limit, { viewbox });
       if (nearStripped.length) return nearStripped;
+    }
+    const shorter = dropBranchWord(stripped || query);
+    if (shorter) {
+      const nearShorter = await nominatimSearch(shorter, limit, { viewbox });
+      if (nearShorter.length) return nearShorter;
     }
     return nominatimSearch(query, limit);
   }

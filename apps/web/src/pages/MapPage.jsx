@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import toast from "react-hot-toast";
 
 import { useComposerDraft } from "../store/composerDraftContext";
 import { useMaps } from "../features/maps/mapsStore.jsx";
@@ -20,6 +21,7 @@ import {
   stopQueries,
   tripOutlierKeys,
 } from "../features/maps/tripGeo.js";
+import { geocodeTripStop, tripAnchorLabel } from "../features/maps/tripGeocoder.js";
 import { placesTextSearch, resolvePlaceLatLng } from "../services/mapsService.js";
 import { getApiJson } from "../services/apiClient.js";
 
@@ -40,27 +42,6 @@ async function photonSearch(query, { center, limit = 10, signal } = {}) {
 async function photonLookup(query, options = {}) {
   const result = await resolvePlaceLatLng({ query, center: options.center, signal: options.signal });
   return result.ok ? result.place : null;
-}
-
-// Itinerary stops go through the backend's Nominatim queue (~1 s each); public Photon
-// can take 10+ s per lookup. Photon stays as the fallback when the backend fails or finds nothing.
-async function geocodeTripStop(query, { center, base, signal } = {}) {
-  try {
-    const params = new URLSearchParams({ q: query, limit: "5" });
-    if (center) {
-      params.set("lat", String(center.lat));
-      params.set("lon", String(center.lng));
-    }
-    if (base) params.set("base", base);
-    const result = await getApiJson(`/v1/places/geocode?${params}`, { signal });
-    const hits = (result?.data?.places || [])
-      .filter((p) => Number.isFinite(p?.location?.lat) && Number.isFinite(p?.location?.lng))
-      .map((p) => ({ name: p.name, address: p.address, position: p.location }));
-    if (hits.length) return hits;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-  }
-  return photonSearch(query, { center, limit: 5, signal });
 }
 
 async function reverseGeocodeNominatim(position) {
@@ -152,38 +133,6 @@ function safeJsonParse(raw) {
 
 function isItineraryMarker(marker) {
   return Boolean(marker?.label && marker?.query);
-}
-
-function deriveAnchorLabel(itinerary) {
-  const title = String(itinerary?.title || "").trim();
-  const text = String(itinerary?.text || "").trim();
-
-  let base = "";
-  if (title.includes("•")) base = title.split("•")[0].trim();
-  else base = title;
-
-  if (!base || base.length < 3 || /^(trip|itinerary|saved itinerary)$/i.test(base)) {
-    const m = text.match(/\bBase:\s*([^•\n\r]+)/i);
-    if (m && m[1]) base = String(m[1]).trim();
-  }
-
-  if (!base) {
-    const first = text.split(/\r?\n/)[0] || "";
-    if (first.includes("•")) base = first.split("•")[0].trim();
-  }
-
-  base = String(base || "").trim();
-  if (!base) return "";
-
-  const lower = `${title}\n${text}`.toLowerCase();
-  const phHint =
-    /\bphp\b/.test(lower) ||
-    /\bphilippin/.test(lower) ||
-    /\bmanila\b|\bcebu\b|\bdavao\b|\bbaguio\b|\bboracay\b|\bsiargao\b|\bintramuros\b|\brizal park\b|\broxas\b/.test(lower);
-
-  if (/,/.test(base)) return base;
-  if (phHint) return `${base}, Philippines`;
-  return base;
 }
 
 function extractCoordsFromText(text = "") {
@@ -319,6 +268,8 @@ export default function MapPage() {
   const [itineraryError, setItineraryError] = useState("");
   const [liveGeo, setLiveGeo] = useState({ id: null, anchor: null, places: {}, done: false });
 
+  const [placingStop, setPlacingStop] = useState(null); // stop waiting for a tap on the map
+
   const [itineraryRouteOn, setItineraryRouteOn] = useState(true);
   const [itineraryDirections, setItineraryDirections] = useState(null);
   const [showItineraryRenderer, setShowItineraryRenderer] = useState(false);
@@ -412,10 +363,7 @@ export default function MapPage() {
   );
 
   const anchorLabel = useMemo(
-    () =>
-      selectedItinerary
-        ? String(selectedItinerary.anchor?.query || "").trim() || deriveAnchorLabel(selectedItinerary)
-        : "",
+    () => (selectedItinerary ? tripAnchorLabel(selectedItinerary) : ""),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [selectedItinerary?.id, selectedItinerary?.anchor?.query, selectedItinerary?.title, selectedItinerary?.text]
   );
@@ -438,7 +386,7 @@ export default function MapPage() {
       }
       if (p.missing) return { status: "missing", missingReason: "no match in map data" };
       if (outliers.has(k)) return { status: "missing", missingReason: "only matches far from this trip" };
-      return { status: "found", position: { lat: p.lat, lng: p.lng }, matchedName: p.name || "" };
+      return { status: "found", position: { lat: p.lat, lng: p.lng }, matchedName: p.name || "", manual: Boolean(p.manual) };
     };
     const dayNum = dayFilter === "all" ? null : Number(dayFilter);
     const list = dayNum ? tripStops.filter((s) => s.day === dayNum) : tripStops;
@@ -465,7 +413,8 @@ export default function MapPage() {
           label: String(s.number),
           query: s.place,
           name: s.place,
-          address: s.matchedName,
+          stopQuery: s.query,
+          address: s.manual ? "Pin placed by you" : s.matchedName,
           position: s.position,
           day: s.day,
           time: s.end ? `${s.start}–${s.end}` : s.start,
@@ -833,8 +782,40 @@ export default function MapPage() {
     [clearItineraryView, originCoords, origin]
   );
 
+  const startPlacing = useCallback((stop) => {
+    setActiveMarker(null);
+    setPlacingStop({ id: selectedItineraryId, query: stop.stopQuery || stop.query, place: stop.place || stop.name });
+  }, [selectedItineraryId]);
+
+  const placeStop = useCallback(
+    (coords) => {
+      const { id, query, place } = placingStop;
+      setPlacingStop(null);
+      const k = placeKey(query);
+      const pin = { q: query, lat: coords.lat, lng: coords.lng, name: place, manual: true };
+      setLiveGeo((prev) =>
+        prev.id === id
+          ? { ...prev, places: { ...prev.places, [k]: pin } }
+          : { id, anchor: null, places: { [k]: pin }, done: true }
+      );
+      saveMapGeo(id, buildMapGeo({ anchor: null, places: { [k]: pin }, queries: new Map([[k, query]]) })).catch((err) => {
+        console.warn("Saving the pin failed:", err?.message || err);
+        toast.error("Couldn’t save that pin. Check your connection and place it again.");
+      });
+    },
+    [placingStop, saveMapGeo]
+  );
+
+  useEffect(() => {
+    if (placingStop && (!showItineraryLayer || placingStop.id !== selectedItineraryId)) setPlacingStop(null);
+  }, [placingStop, showItineraryLayer, selectedItineraryId]);
+
   const handleMapClick = useCallback(
     async (coords) => {
+      if (placingStop) {
+        if (Number.isFinite(coords?.lat) && Number.isFinite(coords?.lng)) placeStop(coords);
+        return;
+      }
       if (!routeOpen || clickTarget === "locked") return;
       if (!Number.isFinite(coords?.lat) || !Number.isFinite(coords?.lng)) return;
 
@@ -857,7 +838,7 @@ export default function MapPage() {
         setClickTarget("locked");
       }
     },
-    [routeOpen, clickTarget, clearRoute, geocodeLatLng]
+    [routeOpen, clickTarget, clearRoute, geocodeLatLng, placingStop, placeStop]
   );
 
   const applySelectedItinerary = useCallback(
@@ -1201,9 +1182,19 @@ export default function MapPage() {
   };
 
   return (
-    <div className="tm-mapPage">
+    <div className={`tm-mapPage ${placingStop ? "is-placing" : ""}`.trim()}>
       <div className="tm-mapSurface">
         {mapNotice && <div className="tm-mapNotice">{mapNotice}</div>}
+        {placingStop ? (
+          <div className="tm-placeBar" role="status">
+            <span className="tm-placeBar__text">
+              Tap the map where <b>{placingStop.place}</b> is.
+            </span>
+            <button type="button" className="tm-clearBtn tm-clearBtn--mini" onClick={() => setPlacingStop(null)}>
+              Cancel
+            </button>
+          </div>
+        ) : null}
 
         <div className="tm-mapWrap tm-mapWrap--full">
           <div className="tm-mapOverlay" aria-label="Map controls">
@@ -1401,7 +1392,7 @@ export default function MapPage() {
                                   {dayFilter === "all" ? <div className="tm-itMapStops__day">Day {group.day}</div> : null}
                                   <ol className="tm-itMapStops__list">
                                     {group.stops.map((stop) => (
-                                      <li key={stop.key}>
+                                      <li key={stop.key} className="tm-itMapStops__row">
                                         <button
                                           type="button"
                                           className={`tm-itMapStop is-${stop.status}`}
@@ -1419,6 +1410,16 @@ export default function MapPage() {
                                             </span>
                                           </span>
                                         </button>
+                                        {stop.status === "missing" ? (
+                                          <button
+                                            type="button"
+                                            className="tm-clearBtn tm-clearBtn--mini tm-itMapStops__place"
+                                            onClick={() => startPlacing(stop)}
+                                            aria-label={`Place a pin for ${stop.place}`}
+                                          >
+                                            Place pin
+                                          </button>
+                                        ) : null}
                                       </li>
                                     ))}
                                   </ol>
@@ -1690,6 +1691,11 @@ export default function MapPage() {
                     <button className="tm-miniBtn tm-miniBtn--primary" onClick={() => openDirectionsFromMarker(activeMarker)}>
                       Directions
                     </button>
+                    {isItineraryMarker(activeMarker) && activeMarker.stopQuery ? (
+                      <button className="tm-miniBtn" onClick={() => startPlacing(activeMarker)}>
+                        Move pin
+                      </button>
+                    ) : null}
                     {hasItineraryView ? (
                       <button className="tm-miniBtn" onClick={clearItineraryView}>
                         Exit itinerary view

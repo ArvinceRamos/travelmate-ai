@@ -23,6 +23,8 @@ import { db } from "../../services/firebase";
 import { useAuth } from "../../hooks/useAuth";
 import { deriveItineraryTitle } from "../../utils/itineraryTitle";
 import { buildItineraryTitle, extractTripMetaFromText, titleLooksBad } from "../../utils/tripMeta";
+import { mergeMapGeo } from "../maps/tripGeo";
+import { locateItinerary } from "../maps/tripGeocoder";
 
 const ItineraryContext = createContext(null);
 
@@ -74,6 +76,29 @@ export function ItineraryProvider({ children }) {
 
   const unsubRef = useRef(null);
   const backfilledIdsRef = useRef(new Set());
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  // Map cache only: leaves updatedAt alone so geocoding doesn't reorder the list.
+  const saveMapGeo = useCallback(async (id, mapGeo) => {
+    if (!id || !mapGeo) return;
+    const row = itemsRef.current.find((x) => x.id === id);
+    const next = mergeMapGeo(row?.mapGeo, mapGeo);
+    setItems((prev) =>
+      (Array.isArray(prev) ? prev : []).map((x) => (x.id === id ? { ...x, mapGeo: next } : x))
+    );
+    await updateDoc(doc(db, "itineraries", id), { mapGeo: next });
+  }, []);
+
+  // In the background, so every stop already has its pin when the map is opened.
+  const locateStops = useCallback(
+    (itinerary) => {
+      locateItinerary(itinerary)
+        .then((mapGeo) => mapGeo && saveMapGeo(itinerary.id, mapGeo))
+        .catch((err) => console.warn("Locating itinerary stops failed:", err?.message || err));
+    },
+    [saveMapGeo]
+  );
 
   const subscribeUserItineraries = useCallback((uid) => {
     if (!uid) return () => {};
@@ -202,14 +227,15 @@ export function ItineraryProvider({ children }) {
   }, [loading, user?.uid, subscribeUserItineraries]);
 
   const savePending = useCallback(
-    async ({ uid, title, skipConflictCheck = false, asDraft = false } = {}) => {
-      if (!pending?.text) return null;
+    async ({ uid, title, itinerary = null, skipConflictCheck = false, asDraft = false } = {}) => {
+      const source = itinerary || pending;
+      if (!source?.text) return null;
       if (!uid) return { ok: false, reason: "not-signed-in" };
 
       // ✅ Auto-infer tripStart/tripEnd from itinerary text if missing
-      const inferred = extractTripMetaFromText(pending.text || "");
-      const finalTripStart = asDraft ? null : (pending.tripStart || inferred.startISO || null);
-      const finalTripEnd = asDraft ? null : (pending.tripEnd || inferred.endISO || null);
+      const inferred = extractTripMetaFromText(source.text || "");
+      const finalTripStart = asDraft ? null : (source.tripStart || inferred.startISO || null);
+      const finalTripEnd = asDraft ? null : (source.tripEnd || inferred.endISO || null);
 
       if (!asDraft) {
         // ✅ Prevent saving if trip already ended
@@ -249,15 +275,15 @@ export function ItineraryProvider({ children }) {
       const nowMs = Date.now();
 
       // ✅ Build title from extracted destination + dates
-      const inferredForTitle = extractTripMetaFromText(pending.text || "");
+      const inferredForTitle = extractTripMetaFromText(source.text || "");
       const fromText = buildItineraryTitle({
-        itineraryText: pending.text || "",
+        itineraryText: source.text || "",
         tripStartISO: finalTripStart,
         tripEndISO: finalTripEnd,
       });
 
       const fromPrompt = deriveItineraryTitle({
-        prompt: pending.prompt || inferredForTitle.destination || "",
+        prompt: source.prompt || inferredForTitle.destination || "",
         tripStart: finalTripStart,
         tripEnd: finalTripEnd,
       });
@@ -275,7 +301,7 @@ export function ItineraryProvider({ children }) {
       const docPayload = {
         uid,
         title: String(autoTitle || "Saved itinerary").trim() || "Saved itinerary",
-        text: String(pending.text || ""),
+        text: String(source.text || ""),
         createdAt: now,
         updatedAt: now,
         createdAtMs: nowMs,
@@ -284,11 +310,11 @@ export function ItineraryProvider({ children }) {
 
         tripStart: finalTripStart,
         tripEnd: finalTripEnd,
-        tripTimeText: pending.tripTimeText || null,
+        tripTimeText: source.tripTimeText || null,
 
         // ✅ NEW: structured map data (preferred by Maps for accuracy)
-        mapStops: pending.mapStops || null,
-        anchor: pending.anchor || null,
+        mapStops: source.mapStops || null,
+        anchor: source.anchor || null,
       };
 
       const ref = await addDoc(collection(db, "itineraries"), docPayload);
@@ -296,10 +322,11 @@ export function ItineraryProvider({ children }) {
       setItems((prev) => sortByMostRecent([{ id: ref.id, ...docPayload }, ...(prev || [])]));
       setPending(null);
       setActiveId(ref.id);
+      locateStops({ id: ref.id, ...docPayload });
 
       return { ok: true, id: ref.id, ...docPayload };
     },
-    [pending, items]
+    [pending, items, locateStops]
   );
 
   const deleteItinerary = useCallback(
@@ -314,6 +341,7 @@ export function ItineraryProvider({ children }) {
 
   const updateItinerary = useCallback(async (id, patch) => {
     if (!id) return;
+    const before = itemsRef.current.find((x) => x.id === id);
 
     const next = {
       ...(patch || {}),
@@ -328,16 +356,9 @@ export function ItineraryProvider({ children }) {
         x.id === id ? { ...x, ...patch, updatedAtMs: next.updatedAtMs } : x
       )
     );
-  }, []);
 
-  // Map cache only: leaves updatedAt alone so geocoding doesn't reorder the list.
-  const saveMapGeo = useCallback(async (id, mapGeo) => {
-    if (!id || !mapGeo) return;
-    setItems((prev) =>
-      (Array.isArray(prev) ? prev : []).map((x) => (x.id === id ? { ...x, mapGeo } : x))
-    );
-    await updateDoc(doc(db, "itineraries", id), { mapGeo });
-  }, []);
+    if (before && typeof patch?.text === "string" && patch.text !== before.text) locateStops({ ...before, ...patch });
+  }, [locateStops]);
 
   const toggleDone = useCallback(
     async (id) => {

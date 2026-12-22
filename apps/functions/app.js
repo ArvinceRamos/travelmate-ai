@@ -13,6 +13,7 @@ const {
   extractAreaHint,
 } = require("./src/services/maps.service");
 const { timedStops } = require("./src/utils/itineraryParse");
+const { stripFalseSaveClaims } = require("./src/utils/saveClaims");
 
 // Firebase Admin (for logout revoke)
 const admin = require("firebase-admin");
@@ -491,6 +492,14 @@ function getClientContext(reqBody) {
     nowISO: app_context?.nowISO || null,
     location: app_context?.location || null,
   };
+}
+
+function getLocalTimeForTimeZone(timeZone = "") {
+  try {
+    return new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
+  } catch {
+    return "";
+  }
 }
 
 function getTodayISOForTimeZone(timeZone = "") {
@@ -1084,6 +1093,7 @@ app.post("/v1/chat", attachAuthContext, chatRateLimit, aiProviderIpRateLimit, as
     const tz = String(clientContext?.timezone || "").trim() || "UTC";
     const todayISO = getTodayISOForTimeZone(tz);
     const nowISO = new Date().toISOString();
+    const localTime = getLocalTimeForTimeZone(tz);
     const locationContext = extractLocationContext(body);
 
     // Load user's previously reported closed places (cross-session memory).
@@ -1119,6 +1129,7 @@ app.post("/v1/chat", attachAuthContext, chatRateLimit, aiProviderIpRateLimit, as
       `Trusted timezone: ${tz}`,
       todayISO ? `Trusted today ISO date: ${todayISO}` : null,
       nowISO ? `Trusted current time ISO: ${nowISO}` : null,
+      localTime ? `Trusted local time now: ${localTime}` : null,
       locationContext.exact
         ? `Exact app location is available (coordinates provided to backend for nearby searches, do not repeat them to the user)`
         : null,
@@ -1219,7 +1230,9 @@ app.post("/v1/chat", attachAuthContext, chatRateLimit, aiProviderIpRateLimit, as
         closedPlaceReports,
       },
     }), CHAT_DEADLINE_MS);
-    const reply = dedupeConsecutiveParagraphs(rawReply);
+    const reply = stripFalseSaveClaims(dedupeConsecutiveParagraphs(rawReply))
+      // "Cebu • Dec 1–1" -> "Cebu • Dec 1"
+      .replace(/^([^\n]*•\s*[A-Za-z]+\.?\s+(\d{1,2}))\s*[–-]\s*\2(?=\D|$)/, "$1");
 
     const isItinerary = detectItineraryReply(reply);
 

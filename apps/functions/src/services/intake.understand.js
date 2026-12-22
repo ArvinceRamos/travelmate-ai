@@ -894,7 +894,12 @@ function extractDeterministicTripFieldsFromText(text = "", appContext = {}) {
     if (Number.isInteger(days) && days > 0) updates.days = days;
   }
 
-  const date = parseNaturalDateFromText(raw, appContext);
+  const startsToday =
+    /\b(?:start(?:ing|s)?|leav(?:e|ing)|go(?:ing)?)\s+(?:right\s+)?(?:now|today|tonight)\b/i.test(raw) ||
+    /\b(?:trip|itinerary|plan)\s+(?:for\s+)?(?:today|tonight)\b/i.test(raw);
+  const date =
+    parseNaturalDateFromText(raw, appContext) ||
+    (startsToday && /^\d{4}-\d{2}-\d{2}$/.test(String(appContext?.todayISO || "")) ? appContext.todayISO : "");
   if (date) updates.date = date;
 
   // Year-only / month+year correction. When the user corrects only the year

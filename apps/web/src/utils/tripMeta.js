@@ -266,6 +266,8 @@ function formatDateRangeTitle(dest, startISO, endISO) {
   const sDay = s.getDate();
   const eDay = e.getDate();
 
+  if (startISO === endISO) return `${destination} • ${monthName} ${sDay}`;
+
   if (sameMonth) {
     return `${destination} • ${monthName} ${sDay}–${eDay}`;
   }

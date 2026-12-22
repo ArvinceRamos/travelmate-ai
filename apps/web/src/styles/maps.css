@@ -532,8 +532,54 @@
   gap: 2px;
 }
 
+.tm-itMapStops__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tm-itMapStops__place {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* While a pin is being placed, only the map and this bar matter. */
+.tm-mapPage.is-placing .tm-mapOverlay {
+  display: none;
+}
+
+.tm-mapPage.is-placing .leaflet-container {
+  cursor: crosshair;
+}
+
+.tm-placeBar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  width: max-content;
+  max-width: min(520px, calc(100% - 24px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(14, 59, 43, 0.18);
+  font-size: 14px;
+}
+
+.tm-placeBar__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .tm-itMapStop {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 44px;
   display: flex;
   align-items: flex-start;

@@ -136,3 +136,17 @@ test("geocodePlace does not strip when nothing is left or no base is given", asy
     mock.restore();
   }
 });
+
+test("geocodePlace drops a trailing branch name before searching everywhere", async () => {
+  const mock = mockNominatim((url) => (url.searchParams.get("q") === "Bo's Coffee" ? [row("Bo's Coffee", 10.315, 123.891)] : []));
+  try {
+    const places = await providers.geocodePlace("Bo's Coffee Capital", { lat: 10.31, lon: 123.89, base: "Cebu, Philippines" });
+    assert.deepEqual(
+      mock.urls.map((u) => [u.searchParams.get("q"), u.searchParams.has("viewbox")]),
+      [["Bo's Coffee Capital", true], ["Bo's Coffee", true]]
+    );
+    assert.equal(places[0].name, "Bo's Coffee");
+  } finally {
+    mock.restore();
+  }
+});

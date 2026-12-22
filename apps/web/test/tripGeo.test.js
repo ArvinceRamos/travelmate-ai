@@ -5,12 +5,15 @@ import { readFileSync } from "node:fs";
 import { itineraryStops } from "../src/utils/itineraryParse.js";
 import {
   buildMapGeo,
+  isPlausibleHit,
+  mergeMapGeo,
   pickHit,
   readMapGeo,
   resolveTripPlaces,
   routeSegments,
   stopQueries,
   tripOutlierKeys,
+  usableFuzzyHits,
 } from "../src/features/maps/tripGeo.js";
 
 const panagsama = readFileSync(new URL("./fixtures/panagsama.txt", import.meta.url), "utf8");
@@ -101,7 +104,7 @@ test("misses from an older resolver are dropped on read so they are retried once
       v: 1,
       places: [
         { k: "kermit siargao", q: "Kermit Siargao", missing: true },
-        { k: "general luna public market", q: "General Luna Public Market", missing: true, r: 2 },
+        { k: "general luna public market", q: "General Luna Public Market", missing: true, r: 3 },
         { k: "cloud 9", q: "Cloud 9", lat: 9.81, lng: 126.17, name: "Cloud 9" },
       ],
     },
@@ -130,7 +133,7 @@ test("misses from an older resolver are dropped on read so they are retried once
     k: "kermit siargao",
     q: "Kermit Siargao",
     missing: true,
-    r: 2,
+    r: 3,
   });
 });
 
@@ -190,4 +193,74 @@ test("pickHit prefers nearby hits whose name matches the stop", () => {
   assert.equal(pickHit("Moalboal Panagsama Beach", hits, MOALBOAL).name, "Panagsama Beach");
   assert.equal(pickHit("Badian", hits.slice(0, 1), MOALBOAL).name, "Moalboal spa & massage");
   assert.equal(pickHit("Rizal Park", hits.slice(2), MOALBOAL).name, "Panagsama Beach Resort");
+});
+
+test("a search hit must share a distinctive word with the stop", () => {
+  const base = "Cebu, Philippines";
+  assert.equal(isPlausibleHit("The Distillery Cebu", "Cebu City Philippines Temple", base), false);
+  assert.equal(isPlausibleHit("Lantaw Busay", "B.A. Bugayong Elementary School", base), false);
+  assert.equal(isPlausibleHit("Sirao Flower Garden", "Sirao Garden", base), true);
+  assert.equal(isPlausibleHit("Bo's Coffee Capital", "Bo's Coffee", base), true);
+  assert.equal(isPlausibleHit("Cebu City", "Cebu City", base), true, "only area words left");
+  assert.equal(isPlausibleHit("Fushimi Inari Shrine", "伏見稲荷大社", "Kyoto, Japan"), true, "another script");
+});
+
+test("stored wrong matches are looked up again; manual pins are kept", () => {
+  const { places } = readMapGeo({
+    mapGeo: {
+      v: 1,
+      anchor: { label: "Cebu, Philippines", lat: 10.3, lng: 123.9 },
+      places: [
+        { k: "the distillery cebu", q: "The Distillery Cebu", lat: 10.33, lng: 123.9, name: "Cebu City Philippines Temple" },
+        { k: "tops lookout", q: "Tops Lookout", lat: 10.37, lng: 123.87, name: "Tops Lookout" },
+        { k: "secret bar", q: "Secret Bar", lat: 10.31, lng: 123.91, name: "x", manual: true },
+      ],
+    },
+  });
+  assert.equal(places["the distillery cebu"], undefined);
+  assert.equal(places["tops lookout"].lat, 10.37);
+  assert.equal(places["secret bar"].manual, true);
+});
+
+test("mergeMapGeo never loses a found place or a manual pin", () => {
+  const geo = (places) => ({ v: 1, anchor: null, places });
+  const stored = geo([
+    { k: "a", q: "A", lat: 1, lng: 1, name: "A", manual: true, r: 3 },
+    { k: "b", q: "B", lat: 2, lng: 2, name: "B", r: 3 },
+    { k: "c", q: "C", missing: true, r: 3 },
+    { k: "old", q: "Old", lat: 9, lng: 9, name: "Wrong", r: 2 },
+  ]);
+  const merged = mergeMapGeo(stored, geo([
+    { k: "a", q: "A", lat: 5, lng: 5, name: "Z", r: 3 },
+    { k: "b", q: "B", missing: true, r: 3 },
+    { k: "c", q: "C", lat: 3, lng: 3, name: "C", manual: true, r: 3 },
+    { k: "old", q: "Old", missing: true, r: 3 },
+  ]));
+  const by = Object.fromEntries(merged.places.map((p) => [p.k, p]));
+  assert.equal(by.a.lat, 1);
+  assert.equal(by.b.lat, 2);
+  assert.equal(by.c.lat, 3);
+  assert.equal(by.old.missing, true);
+  assert.deepEqual(mergeMapGeo(undefined, stored), stored);
+});
+
+test("a pin placed far away by the traveller is never treated as an outlier", () => {
+  const near = { a: { lat: 9.95, lng: 123.37 }, b: { lat: 9.94, lng: 123.39 }, c: { lat: 9.81, lng: 123.38 } };
+  assert.deepEqual([...tripOutlierKeys({ ...near, far: { lat: 14, lng: 121, manual: true } }, ["a", "b", "c", "far"])], []);
+});
+
+test("fuzzy hits far from the trip are dropped unless they clearly are the stop", () => {
+  const center = { lat: 10.29, lng: 123.9 };
+  const names = (q, hits) => usableFuzzyHits(q, hits, { center, base: "Cebu City" }).map((h) => h.name);
+  assert.deepEqual(
+    names("Bo's Coffee Capital", [
+      { name: "1825 Capital Coffee", position: { lat: 14.46, lng: -87.64 } },
+      { name: "Bo's Coffee", position: { lat: 10.31, lng: 123.89 } },
+    ]),
+    ["Bo's Coffee"]
+  );
+  assert.deepEqual(
+    names("Ninoy Aquino International Airport", [{ name: "Ninoy Aquino International Airport Terminal 3", position: { lat: 14.52, lng: 121.01 } }]),
+    ["Ninoy Aquino International Airport Terminal 3"]
+  );
 });
