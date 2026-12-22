@@ -4,9 +4,12 @@ import toast from "react-hot-toast";
 import Card from "../components/common/Card.jsx";
 import Button from "../components/common/Button.jsx";
 import Icon from "../components/common/Icon.jsx";
+import UserPhoto from "../components/common/UserPhoto.jsx";
 
 import { useAuth } from "../hooks/useAuth";
-import { auth, db, storage } from "../services/firebase";
+import { useProfilePhoto } from "../hooks/useProfilePhoto";
+import { auth, db } from "../services/firebase";
+import { AVATAR_SIZE, smallestFittingAvatar } from "../utils/avatar";
 
 import {
   EmailAuthProvider,
@@ -15,11 +18,6 @@ import {
   updateProfile,
 } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
-import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
-
-const AVATAR_UPLOADS_ENABLED =
-  import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true" ||
-  import.meta.env.VITE_ENABLE_AVATAR_UPLOADS === "true";
 
 function safeName(u) {
   return (u?.displayName || "").trim();
@@ -37,7 +35,9 @@ function clamp(n, min, max) {
 function drawCroppedSquare({ img, canvas, zoom, panX, panY }) {
   const ctx = canvas.getContext("2d");
   const size = canvas.width;
-  ctx.clearRect(0, 0, size, size);
+  // JPEG has no transparency; a transparent PNG would otherwise turn black.
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, size, size);
 
   const iw = img.naturalWidth || img.width;
   const ih = img.naturalHeight || img.height;
@@ -120,8 +120,8 @@ export default function SettingsPage() {
   const [travelStyle, setTravelStyle] = useState("");
   const [budgetStyle, setBudgetStyle] = useState("");
   const [personalTravelNotes, setPersonalTravelNotes] = useState("");
-  const [photoUrl, setPhotoUrl] = useState("");
-  const [photoPath, setPhotoPath] = useState("");
+  const photoUrl = useProfilePhoto(user);
+  const hasOwnPhoto = photoUrl.startsWith("data:");
 
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -168,8 +168,6 @@ export default function SettingsPage() {
         setPersonalTravelNotes(
           String(travelProfile?.personalTravelNotes || data?.personalTravelNotes || "").trim()
         );
-        setPhotoUrl(user?.photoURL || data?.photoURL || "");
-        setPhotoPath(data?.photoPath || "");
       } catch {
         if (!cancelled) {
           toast.error("Could not load your settings.");
@@ -233,8 +231,7 @@ export default function SettingsPage() {
           email: user.email || null,
           bio: String(bio || "").trim(),
           homeBase: String(homeBase || "").trim(),
-          photoURL: auth.currentUser?.photoURL || photoUrl || null,
-          photoPath: photoPath || null,
+          photoURL: auth.currentUser?.photoURL || null,
           travelProfile: {
             travelPreferences: parseCsvInput(travelPreferences),
             interests: parseCsvInput(interests),
@@ -312,48 +309,39 @@ export default function SettingsPage() {
     drawCroppedSquare({ img, canvas, zoom, panX: pan.x, panY: pan.y });
   }, [editorOpen, zoom, pan]);
 
-  async function uploadCroppedPhoto() {
-    if (!user) return;
-    const canvas = canvasRef.current;
-    const img = imgRef.current;
-    if (!canvas || !img) return;
-
+  async function saveAvatar(avatarDataUrl, message) {
     setPhotoBusy(true);
     try {
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
-      if (!blob) throw new Error("Failed to process image.");
-
-      const previousPath = photoPath || "";
-      const nextPath = `users/${user.uid}/profile/profile_${Date.now()}.jpg`;
-      const storageRef = ref(storage, nextPath);
-      await uploadBytes(storageRef, blob, { contentType: "image/jpeg" });
-      const url = await getDownloadURL(storageRef);
-
-      await updateProfile(auth.currentUser, { photoURL: url });
-      await setDoc(
-        doc(db, "users", user.uid),
-        {
-          photoURL: url,
-          photoPath: nextPath,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      if (previousPath && previousPath !== nextPath) {
-        deleteObject(ref(storage, previousPath)).catch(() => {});
-      }
-
-      setPhotoUrl(url);
-      setPhotoPath(nextPath);
+      await setDoc(doc(db, "users", user.uid), { avatarDataUrl, updatedAt: serverTimestamp() }, { merge: true });
       setEditorOpen(false);
       setPhotoFile(null);
-      toast.success("Profile photo updated.");
+      toast.success(message);
     } catch (e) {
-      toast.error(e?.message || "Failed to upload profile photo.");
+      console.error("Saving the profile photo failed:", e?.code || e?.message || e);
+      toast.error("Couldn’t save your photo. Check your connection and try again.");
     } finally {
       setPhotoBusy(false);
     }
+  }
+
+  async function uploadCroppedPhoto() {
+    const canvas = canvasRef.current;
+    if (!user || !canvas || !imgRef.current) return;
+
+    let avatar;
+    try {
+      const small = document.createElement("canvas");
+      small.width = AVATAR_SIZE;
+      small.height = AVATAR_SIZE;
+      const ctx = small.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(canvas, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+      avatar = smallestFittingAvatar((quality) => small.toDataURL("image/jpeg", quality));
+    } catch (e) {
+      toast.error(e?.message || "Could not process this image.");
+      return;
+    }
+    await saveAvatar(avatar, "Profile photo updated.");
   }
 
   async function changePassword() {
@@ -426,7 +414,7 @@ export default function SettingsPage() {
     const initials = (user?.displayName || user?.email || "U").trim()[0]?.toUpperCase?.() || "U";
     return (
       <div className="tm-settingsAvatar tm-settingsAvatar--lg">
-        {photoUrl ? <img src={photoUrl} alt="Profile" /> : <span>{initials}</span>}
+        <UserPhoto src={photoUrl} initial={initials} alt="Profile" />
       </div>
     );
   }, [photoUrl, user]);
@@ -482,29 +470,26 @@ export default function SettingsPage() {
                     </div>
 
                     <div className="tm-settingsPhotoActions">
-                      {AVATAR_UPLOADS_ENABLED ? (
-                        <>
-                          <label className="tm-fileBtn" htmlFor="tmPhotoPick">
-                            {photoUrl ? "Replace photo" : "Upload photo"}
-                          </label>
-                          <input
-                            ref={fileInputRef}
-                            id="tmPhotoPick"
-                            className="tm-fileInput"
-                            type="file"
-                            accept="image/*"
-                            onChange={onPickPhoto}
-                            disabled={busy || photoBusy}
-                          />
-                          <div className="tm-settingsPhotoHint">
-                            JPG or PNG, square crop, up to 6MB.{photoBusy ? " Uploading…" : ""}
-                          </div>
-                        </>
-                      ) : (
-                        <div className="tm-settingsPhotoHint" role="status">
-                          Avatar uploads are unavailable without Firebase Storage billing. Your existing photo remains visible.
-                        </div>
-                      )}
+                      <label className="tm-fileBtn" htmlFor="tmPhotoPick">
+                        {photoUrl ? "Replace photo" : "Upload photo"}
+                      </label>
+                      <input
+                        ref={fileInputRef}
+                        id="tmPhotoPick"
+                        className="tm-fileInput"
+                        type="file"
+                        accept="image/*"
+                        onChange={onPickPhoto}
+                        disabled={busy || photoBusy}
+                      />
+                      {hasOwnPhoto ? (
+                        <Button variant="ghost" onClick={() => saveAvatar(null, "Profile photo removed.")} disabled={busy || photoBusy}>
+                          Remove photo
+                        </Button>
+                      ) : null}
+                      <div className="tm-settingsPhotoHint">
+                        JPG or PNG, square crop, up to 6MB.{photoBusy ? " Saving…" : ""}
+                      </div>
                     </div>
                   </div>
                 </div>

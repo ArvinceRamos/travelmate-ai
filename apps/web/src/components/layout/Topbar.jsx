@@ -72,7 +72,7 @@ export default function Topbar({ sidebarOpen, isMobile = false, onToggleSidebar 
           nav(`/chat?new=${Date.now()}`);
         }}
       >
-        <BrandMark size={30} />
+        <BrandMark size={40} />
         <div className="tm-brandText">
           <span className="tm-brand__name">TravelMate</span>
           <span className="tm-brand__ai"> AI</span>

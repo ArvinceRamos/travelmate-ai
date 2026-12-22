@@ -19,7 +19,7 @@ The goal is to show TravelMate to clients on a public Vercel URL at **$0**, with
 ## Target architecture ($0)
 - **Vercel project A, "travelmate-web":** root `apps/web`, Vite static build (`vercel.json` SPA rewrite already exists).
 - **Vercel project B, "travelmate-api":** root `apps/functions`, the existing Express app served as one Node serverless function.
-- **Firebase Spark:** Auth, Firestore and FCM only. No Functions deploy. Avatar uploads stay off (`VITE_ENABLE_AVATAR_UPLOADS=false`).
+- **Firebase Spark:** Auth, Firestore and FCM only. No Functions deploy. Profile photos are stored in Firestore, not Storage.
 - **AI:** Gemini `gemini-3.5-flash-lite` first, `gemini-3.1-flash-lite` as fallback (each has its own free quota). Updated 2026-10-15: `gemini-2.5-flash` returns 404 for new projects and Groq's `llama-3.3-70b-versatile` was shut down; Groq (`openai/gpt-oss-120b`) still works as a fallback but its 8K tokens/minute is smaller than the itinerary prompt.
 - **Reminders:** cron-job.org (free) calls a secured endpoint every 5 minutes.
 
@@ -51,7 +51,6 @@ The goal is to show TravelMate to clients on a public Vercel URL at **$0**, with
 - `VITE_FIREBASE_VAPID_KEY`
 - `VITE_USE_FIREBASE_EMULATORS=false`
 - `VITE_API_BASE_URL=https://<travelmate-api>.vercel.app`
-- `VITE_ENABLE_AVATAR_UPLOADS=false`
 
 Also remove the `console.log` of `BASE_URL` (`apiClient.js:11`).
 

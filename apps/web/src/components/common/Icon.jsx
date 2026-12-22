@@ -174,8 +174,6 @@ export default function Icon({ name, size = 20, strokeWidth = 2, className, ...r
 
 export function BrandMark({ size = 34 }) {
   return (
-    <span className="tm-brandMark" style={{ width: size, height: size }} aria-hidden="true">
-      <Icon name="compass" size={Math.round(size * 0.58)} />
-    </span>
+    <img className="tm-brandMark" src="/assets/logo-mark.png" width={size} height={size} alt="" draggable="false" />
   );
 }

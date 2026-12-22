@@ -140,7 +140,6 @@ You will create two separate Vercel projects from the same GitHub repository, ea
 | `VITE_FIREBASE_VAPID_KEY` | (your Firebase VAPID key for push notifications; see below) |
 | `VITE_USE_FIREBASE_EMULATORS` | `false` |
 | `VITE_API_BASE_URL` | `https://<travelmate-api>.vercel.app` (replace with your actual API project URL) |
-| `VITE_ENABLE_AVATAR_UPLOADS` | `false` |
 
 #### Where to Find Firebase Web Config Values
 

@@ -12,7 +12,7 @@ function ThinkingBubble() {
   return (
     <div className="tm-msg tm-msg--assistant" aria-live="polite" aria-label="TravelMate AI is thinking">
       <div className="tm-msg__avatar">
-        <BrandMark size={32} />
+        <BrandMark size={36} />
       </div>
 
       <div className="tm-msg__body">

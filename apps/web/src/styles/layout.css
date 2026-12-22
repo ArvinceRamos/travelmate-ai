@@ -135,13 +135,9 @@
 }
 
 .tm-brandMark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   flex: 0 0 auto;
-  border-radius: 10px;
-  background: var(--mint);
-  color: var(--on-mint);
+  object-fit: contain;
 }
 
 .tm-brandText {

@@ -108,8 +108,8 @@ export default function AppShell({ children }) {
     if (!justLoggedIn) return;
 
     sessionStorage.removeItem("tm_just_logged_in");
-    // The flag can be set after this effect ran; by the next run a first chat may be open.
-    if (/^\/chat\/[^/]+/.test(window.location.pathname)) return;
+    // The flag can be set after this effect ran; by the next run the user may be in a chat or on another page.
+    if (/^\/(?:chat\/[^/]+|map|itinerary|notifications|settings)/.test(window.location.pathname)) return;
     nav(`/chat?new=${Date.now()}`, { replace: true });
   }, [user, loading, nav]);
 

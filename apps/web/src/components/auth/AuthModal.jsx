@@ -415,7 +415,7 @@ export default function AuthModal({ open, mode = "login", onClose }) {
         <div className="tm-authLeft">
           <div className="tm-authLeftContent">
             <div className="tm-authBrandCard">
-              <BrandMark size={48} />
+              <BrandMark size={64} />
 
               <div className="tm-authBrandMain">
                 <span className="tm-authBrandName">TravelMate</span>

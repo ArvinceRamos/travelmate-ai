@@ -4,8 +4,10 @@ import { createPortal } from "react-dom";
 
 import Button from "../common/Button.jsx";
 import Icon, { BrandMark } from "../common/Icon.jsx";
+import UserPhoto from "../common/UserPhoto.jsx";
 
 import { useAuth } from "../../hooks/useAuth";
+import { useProfilePhoto } from "../../hooks/useProfilePhoto";
 import { deleteChat, setChatTitle, subscribeChats } from "../../services/chatService";
 import { useComposerDraft } from "../../store/composerDraftContext.jsx";
 import { useChatUi } from "../../store/chatUiContext.jsx";
@@ -21,6 +23,7 @@ const navLinks = [
 
 export default function Sidebar({ isOpen = true, isMobile = false, onClose }) {
   const { user, loading } = useAuth();
+  const photo = useProfilePhoto(user);
   const { draft, setDraft } = useComposerDraft();
   useChatUi();
 
@@ -179,7 +182,7 @@ export default function Sidebar({ isOpen = true, isMobile = false, onClose }) {
               nav(`/chat?new=${Date.now()}`);
             }}
           >
-            <BrandMark size={34} />
+            <BrandMark size={40} />
             <div className="tm-brandText">
               <span className="tm-brand__name">TravelMate</span>
               <span className="tm-brand__ai"> AI</span>
@@ -321,7 +324,7 @@ export default function Sidebar({ isOpen = true, isMobile = false, onClose }) {
       <div className="tm-sidebar__user">
         {user ? (
           <div className="tm-userRow">
-            <div className="tm-avatar">{user.photoURL ? <img src={user.photoURL} alt="user" /> : userInitials}</div>
+            <div className="tm-avatar"><UserPhoto src={photo} initial={userInitials} /></div>
             <div className="tm-userMeta">
               <div className="tm-userName">{user.displayName || "Signed in"}</div>
               <div className="tm-userEmail">{user.email}</div>

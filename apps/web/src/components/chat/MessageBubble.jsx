@@ -21,7 +21,7 @@ export default function MessageBubble({ role, content, footer }) {
     <div className={`tm-msg ${isUser ? "tm-msg--user" : "tm-msg--assistant"}`}>
       {!isUser && (
         <div className="tm-msg__avatar">
-          <BrandMark size={32} />
+          <BrandMark size={36} />
         </div>
       )}
 

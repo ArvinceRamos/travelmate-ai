@@ -16,7 +16,7 @@ Student capstone: an AI travel planner (chat → itinerary, map, reminders). Own
 ## External services (all free; keep it that way)
 - AI: `src/services/aiProvider.service.js` — providers `ollama` (local default), `gemini`, `openai` (paid — do not use for deploy). Env: `AI_PROVIDER`, `AI_MODEL`, `AI_FALLBACK_PROVIDER`, `GEMINI_API_KEY`, …
 - Geo/travel: `src/services/freeProviders.service.js` — Photon, Nominatim (1 req/s queue, needs `NOMINATIM_USER_AGENT`), Overpass, OSRM, Open-Meteo. Map tiles: OSM via `VITE_OSM_TILE_URL`.
-- Firebase: Auth, Firestore, FCM (free on Spark). Storage avatars need Blaze → keep `VITE_ENABLE_AVATAR_UPLOADS=false`.
+- Firebase: Auth, Firestore, FCM (free on Spark). Storage needs Blaze, so profile photos are 256px data URLs in `users/{uid}.avatarDataUrl` (`src/utils/avatar.js`).
 
 ## Hard rules
 - **$0 only.** No paid APIs, no Firebase Blaze-only features (Cloud Functions deploy, Scheduler, Secret Manager, Storage).
