@@ -214,7 +214,7 @@ async function geocodePlace(query, { lat, lon, limit = 5, base = "" } = {}) {
       if (left <= 0) break;
       left -= 1;
       const found = await nominatimSearch(name, limit, { viewbox });
-      hits.push(...(check ? found.filter((place) => isLikelyStop(query, area, place)) : found));
+      hits.push(...(check ? found.filter((place) => isLikelyStop(query, area, place, check)) : found));
     }
     // "Rizal Park and National Museum": the two are side by side, so the hit nearest the base is the right one.
     if (names.length > 1) hits.sort((x, y) => squaredDistance(x, latitude, longitude) - squaredDistance(y, latitude, longitude));

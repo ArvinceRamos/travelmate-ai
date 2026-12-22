@@ -191,3 +191,24 @@ test("stop names written for people are looked up by the place they contain", as
     mock.restore();
   }
 });
+
+test("an airport terminal stop is pinned on the airport, not on what stands inside it", async () => {
+  const known = {
+    "NAIA Terminal": [
+      { ...row("NAIA Terminal 3 Arrivals Bay 5", 14.52, 121.014), type: "bus_stop" },
+      { ...row("NAIA Terminal 2", 14.509, 121.012), type: "toilets" },
+    ],
+    NAIA: [{ ...row("Ninoy Aquino International Airport", 14.512, 121.022), type: "aerodrome" }],
+    PITX: [{ ...row("PITX", 14.51, 120.991), type: "bus_station" }],
+  };
+  const mock = mockNominatim((url) => known[url.searchParams.get("q")] || []);
+  const near = { lat: 14.5698, lon: 120.9893, base: "Manila, Philippines" };
+  try {
+    const naia = await providers.geocodePlace("NAIA Terminal Departure", near);
+    assert.deepEqual(naia.map((p) => p.name), ["Ninoy Aquino International Airport"]);
+    const pitx = await providers.geocodePlace("PITX Terminal Departure", near);
+    assert.notEqual(pitx[0]?.resultType, "aerodrome");
+  } finally {
+    mock.restore();
+  }
+});

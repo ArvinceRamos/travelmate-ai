@@ -80,7 +80,7 @@ function shortened(name) {
 
 /**
  * Simpler names to look up, best first. Each entry is tried together; `check` marks
- * guesses whose results must pass isLikelyStop.
+ * guesses whose results must pass isLikelyStop ("airport": only an airport will do).
  */
 function simplerNames(query, base = "") {
   const full = String(query || "").trim();
@@ -96,6 +96,11 @@ function simplerNames(query, base = "") {
     });
     if (fresh.length) steps.push({ names: fresh, check });
   };
+
+  // "NAIA Terminal Departure": searching the terminal returns bus bays and taxi stands,
+  // the airport code alone returns the airport.
+  const code = full.match(/\b[A-Z]{3,5}\b/);
+  if (code && /\b(?:airport|terminal|departure|arrival|flight)\b/i.test(full)) add([code[0]], "airport");
 
   // "Manila Bay Sunset Walk" is mapped as "Manila Baywalk".
   if (/\bbay\b.*\bwalk$/i.test(full)) add([full.replace(/\s+bay\b.*$/i, " Baywalk")], false);
@@ -115,12 +120,13 @@ function simplerNames(query, base = "") {
 
 const NOT_A_STOP_TYPES = new Set([
   "bay", "sea", "ocean", "strait", "residential", "service", "tertiary", "secondary", "primary", "trunk",
-  "motorway", "unclassified", "living_street", "track", "path", "bus_stop", "house",
+  "motorway", "unclassified", "living_street", "track", "path", "bus_stop", "house", "toilets", "parking", "taxi", "atm",
 ]);
 
 /** Whether a result for a simplified name can still be the stop that was asked for. */
-function isLikelyStop(query, base, place) {
+function isLikelyStop(query, base, place, check = true) {
   const type = String(place?.resultType || "").toLowerCase();
+  if (check === "airport") return type === "aerodrome";
   const asked = words(query);
   if (NOT_A_STOP_TYPES.has(type) && !/\b(?:street|st|road|avenue|ave|boulevard|blvd)\b/i.test(query)) return false;
   if ((type === "aerodrome" || type === "terminal") && asked.includes("terminal")) return true;
