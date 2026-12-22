@@ -8,7 +8,6 @@ const BASE_URL = USE_EMULATORS
   ? `http://127.0.0.1:5001/${PROJECT_ID}/${REGION}/api`
   : (import.meta.env.VITE_API_BASE_URL || "");
 
-console.log("[apiClient] BASE_URL =", BASE_URL);
 
 async function readBodySafe(res) {
   const text = await res.text().catch(() => "");
@@ -119,8 +118,13 @@ async function postJson(endpoint, payload, extraHeaders = {}, options = {}) {
   const { json, text } = await readBodySafe(res);
 
   if (!res.ok) {
+    // Non-JSON bodies come from the hosting platform (timeouts, crashes), not from our API.
     const msg =
-      json?.error || json?.message || text || `Request failed (${res.status})`;
+      json?.error ||
+      json?.message ||
+      (res.status === 429
+        ? "The AI is busy right now. Please try again in a minute."
+        : "The AI planner is temporarily unavailable. Please try again shortly.");
     throw new Error(msg);
   }
 

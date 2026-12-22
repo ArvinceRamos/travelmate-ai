@@ -1,5 +1,7 @@
 "use strict";
 
+const { isLikelyStop, simplerNames, stripBaseWords } = require("../utils/placeNames");
+
 const CACHE_TTL_MS = Number(process.env.FREE_PROVIDER_CACHE_TTL_MS) || 5 * 60_000;
 const CACHE_MAX_ITEMS = 250;
 const cache = new Map();
@@ -122,11 +124,11 @@ function nominatimRequest(url) {
   return request;
 }
 
-async function nominatimSearch(query, limit = 5) {
+async function nominatimSearch(query, limit = 5, { viewbox = "" } = {}) {
   const text = String(query || "").trim();
   if (!text || text.length > 200) throw new ProviderError("Search query must be 1-200 characters.", 400);
   const boundedLimit = Math.min(10, Math.max(1, Number(limit) || 5));
-  const key = cacheKey("nominatim-search", [text.toLowerCase(), boundedLimit]);
+  const key = cacheKey("nominatim-search", [text.toLowerCase(), boundedLimit, viewbox]);
   const cached = cacheGet(key);
   if (cached) return cached;
 
@@ -136,7 +138,12 @@ async function nominatimSearch(query, limit = 5) {
     q: text,
     addressdetails: "1",
     limit: String(boundedLimit),
+    "accept-language": "en",
   });
+  if (viewbox) {
+    params.set("viewbox", viewbox);
+    params.set("bounded", "1");
+  }
   const rows = await nominatimRequest(`${base}/search?${params}`);
   const results = (Array.isArray(rows) ? rows : []).map((row) => {
     const lat = Number(row.lat);
@@ -160,6 +167,60 @@ async function nominatimSearch(query, limit = 5) {
     };
   }).filter(Boolean);
   return cacheSet(key, results, 24 * 60 * 60_000);
+}
+
+const GEOCODE_BIAS_DEG = 0.5;
+
+function optionalCoord(value, max) {
+  if (value === undefined || value === null || String(value).trim() === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= max ? n : null;
+}
+
+const MAX_BOXED_LOOKUPS = 7;
+
+function squaredDistance(place, lat, lon) {
+  return (place.location.lat - lat) ** 2 + (place.location.lng - lon) ** 2;
+}
+
+/**
+ * One-shot geocode of a named stop. Inside a box around the trip base it tries the
+ * full name, then the simpler names from placeNames.js; last, the full name anywhere.
+ */
+async function geocodePlace(query, { lat, lon, limit = 5, base = "" } = {}) {
+  const latitude = optionalCoord(lat, 90);
+  const longitude = optionalCoord(lon, 180);
+  const area = String(base || "").slice(0, 200);
+  if (latitude === null || longitude === null) {
+    const anywhere = await nominatimSearch(query, limit);
+    const stripped = stripBaseWords(query, area);
+    if (anywhere.length || !stripped) return anywhere;
+    return nominatimSearch(stripped, limit);
+  }
+
+  const viewbox = [
+    longitude - GEOCODE_BIAS_DEG,
+    latitude + GEOCODE_BIAS_DEG,
+    longitude + GEOCODE_BIAS_DEG,
+    latitude - GEOCODE_BIAS_DEG,
+  ].map((n) => n.toFixed(3)).join(",");
+  const near = await nominatimSearch(query, limit, { viewbox });
+  if (near.length) return near;
+
+  let left = MAX_BOXED_LOOKUPS - 1;
+  for (const { names, check } of simplerNames(query, area)) {
+    const hits = [];
+    for (const name of names) {
+      if (left <= 0) break;
+      left -= 1;
+      const found = await nominatimSearch(name, limit, { viewbox });
+      hits.push(...(check ? found.filter((place) => isLikelyStop(query, area, place, check)) : found));
+    }
+    // "Rizal Park and National Museum": the two are side by side, so the hit nearest the base is the right one.
+    if (names.length > 1) hits.sort((x, y) => squaredDistance(x, latitude, longitude) - squaredDistance(y, latitude, longitude));
+    if (hits.length) return hits;
+  }
+  return nominatimSearch(query, limit);
 }
 
 async function reverseGeocode(lat, lon) {
@@ -275,4 +336,4 @@ function sendProviderError(res, error, fallback) {
   });
 }
 
-module.exports = { ProviderError, photonSearch, nominatimSearch, reverseGeocode, nearbyPlaces, route, currentWeather, clearProviderCache, sendProviderError };
+module.exports = { ProviderError, photonSearch, nominatimSearch, geocodePlace, reverseGeocode, nearbyPlaces, route, currentWeather, clearProviderCache, sendProviderError };

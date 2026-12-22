@@ -18,7 +18,7 @@ onBackgroundMessage(messaging, (payload) => {
   const title = payload?.notification?.title || "TravelMate AI";
   const options = {
     body: payload?.notification?.body || "New update",
-    icon: "/favicon.ico",
+    icon: "/assets/logo-mark.png",
     data: payload?.data || {}
   };
 

@@ -6,10 +6,16 @@ import { useAuth } from "../hooks/useAuth";
 import { useGeolocation } from "../hooks/useGeolocation";
 import { addMessage, createChat, getChat, setChatTitleOnce, subscribeMessages } from "../services/chatService";
 import ChatPanel from "../components/chat/ChatPanel.jsx";
-import AuthModal from "../components/auth/AuthModal.jsx";
 import { useChatUi } from "../store/chatUiContext.jsx";
 import { useItinerary } from "../features/itinerary/itineraryStore.jsx";
 import { detectSaveableItineraryText } from "../utils/itineraryDetect";
+import {
+  isDismissItineraryIntent,
+  isEditItineraryIntent,
+  isSaveCommand,
+  isSaveItineraryIntent,
+  itineraryOutcome,
+} from "../utils/chatIntents";
 import { deriveItineraryTitle } from "../utils/itineraryTitle";
 import { useMaps } from "../features/maps/mapsStore.jsx";
 import { useComposerDraft } from "../store/composerDraftContext.jsx";
@@ -20,39 +26,39 @@ const SUBTITLE = "Your AI-driven travel planning assistant";
 
 const SUGGESTIONS = [
   {
-    emoji: "🍜",
-    title: "3-day Manila itinerary",
-    subtitle: "Food + history, mid-range budget",
+    icon: "food",
+    title: "3-day Manila",
+    subtitle: "Food, history and a mid-range budget",
     prompt: "Make a 3-day Manila itinerary (food + history, mid-range budget).",
   },
   {
-    emoji: "🏝️",
-    title: "Weekend Cebu plan",
-    subtitle: "Beaches + city highlights + commute tips",
+    icon: "beach",
+    title: "Weekend in Cebu",
+    subtitle: "Beaches, city highlights, commute tips",
     prompt: "Weekend Cebu plan: beaches + city highlights + commute tips.",
   },
   {
-    emoji: "🏔️",
+    icon: "mountain",
     title: "Baguio day trip",
-    subtitle: "Best route + timing + food stops",
+    subtitle: "Best route, timing and food stops",
     prompt: "Baguio day trip from Manila: route options + timing + food stops.",
   },
   {
-    emoji: "🚤",
-    title: "Palawan 5 days",
-    subtitle: "El Nido + Coron, balanced itinerary",
+    icon: "boat",
+    title: "Palawan, 5 days",
+    subtitle: "El Nido and Coron, balanced pace",
     prompt: "Palawan 5 days: El Nido + Coron (balanced itinerary).",
   },
   {
-    emoji: "🏄",
-    title: "Siargao 3 days",
-    subtitle: "Surf-friendly + best time to visit",
+    icon: "surf",
+    title: "Siargao, 3 days",
+    subtitle: "Surf-friendly, best time to visit",
     prompt: "Siargao 3 days: best time to go + surfing-friendly plan.",
   },
   {
-    emoji: "🛡️",
+    icon: "shield",
     title: "Solo travel safety",
-    subtitle: "Cebu City night transport tips",
+    subtitle: "Night transport tips in Cebu City",
     prompt: "Solo traveler safety tips for Cebu City (night transport + areas to avoid).",
   },
 ];
@@ -597,51 +603,11 @@ function extractHeaderTitleFromAssistant(answerText) {
   return firstLine;
 }
 
-function isSaveItineraryIntent(text, previousAssistantText = "") {
-  const t = String(text || "").trim().toLowerCase();
-  if (!t) return false;
-
-  const explicitSaveCommand =
-    /^(?:please\s+)?save(?:\s+(?:it|this|that|the itinerary|this itinerary|the trip))?\.?$/i.test(t) ||
-    /^(?:i want to|can you|could you|please)\s+save\b/i.test(t);
-
-  if (explicitSaveCommand) return true;
-
-  const previousAssistantAskedToSave =
-    /\b(would you like to save|do you want to save|save this itinerary)\b/i.test(String(previousAssistantText || ""));
-
-  return previousAssistantAskedToSave &&
-    ["yes", "y", "yeah", "yep", "sure", "okay", "ok", "go ahead", "please do"].includes(t);
-}
-
-
-function isEditItineraryIntent(text) {
-  const t = String(text || "").trim().toLowerCase();
-  if (!t) return false;
-
-  // If the message contains specific edit instructions, it should go to the backend
-  // not be intercepted with a generic "tell me what you want to change" response
-  const hasSpecificInstructions =
-    /\b(add|remove|delete|swap|replace|move|keep|insert|reduce|improve)\b/i.test(t) &&
-    /\b(day\s*\d|temple|restaurant|stop|backtracking|tops|lookout|sunset|breakfast|lunch|dinner)\b/i.test(t);
-  if (hasSpecificInstructions) return false;
-
-  return /\b(edit|change|update|modify|revise)\b/.test(t) && /\b(itinerary|plan|schedule)\b/.test(t);
-}
-
 function looksLikeConflictQuestion(text) {
   const t = String(text || "").trim().toLowerCase();
   if (!t) return false;
   return /\b(why|how come|how is|what conflict|what's the conflict|whats the conflict|explain the conflict|why conflict|why is it|not the same|not even the same|different dates|doesn't conflict|doesnt conflict|shouldn't conflict|shouldnt conflict)\b/i.test(t) &&
     /\b(conflict|date|dates|overlap|block|blocked)\b/i.test(t);
-}
-
-function isDismissItineraryIntent(text) {
-  const t = String(text || "").trim().toLowerCase();
-  if (!t) return false;
-
-  if (["no", "n", "nope", "nah", "not now", "later"].includes(t)) return true;
-  return /\b(not now|later|dont save|don't save|skip|dismiss)\b/.test(t);
 }
 
 function looksLikeItineraryReplyLoose(replyText) {
@@ -709,54 +675,29 @@ function isFooterInstructionMessage(text) {
   return t === "use **save / edit / not now** above." || t === "use save / edit / not now above.";
 }
 
-function isPendingResolvedMessage(text) {
-  const t = String(text || "").trim().toLowerCase();
+/** The newest itinerary in the chat, and whether it was saved or dismissed since. */
+function findLatestItinerary(history = []) {
+  const list = Array.isArray(history) ? history : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role !== "assistant") continue;
+    const { cleanText } = extractMapStopsJson(String(list[i]?.content || ""));
+    if (!detectSaveableItineraryText(cleanText)) continue;
 
-  if (!t) return false;
-  if (t.includes("saved — you can view it in **saved itinerary**.".toLowerCase())) return true;
-  if (t.includes("saved - you can view it in **saved itinerary**.".toLowerCase())) return true;
-  if (t.includes("okay. tell me what you want to plan next.".toLowerCase())) return true;
-  if (t.includes("sure — tell me what you want to change".toLowerCase())) return true;
-  if (t.includes("sure - tell me what you want to change".toLowerCase())) return true;
-
-  return false;
+    let outcome = null;
+    for (const later of list.slice(i + 1)) {
+      if (later?.role === "assistant") outcome = itineraryOutcome(later.content) || outcome;
+      // Asking to save after "Not now" brings the itinerary back.
+      else if (outcome === "dismissed" && isSaveCommand(later?.content)) outcome = null;
+      if (outcome === "saved") break;
+    }
+    return { cleanText, index: i, outcome };
+  }
+  return null;
 }
 
 function rebuildPendingFromMessages(history = []) {
-  if (!Array.isArray(history) || history.length === 0) return null;
-
-  let latestCandidate = null;
-
-  for (let i = 0; i < history.length; i += 1) {
-    const msg = history[i];
-    if (msg?.role !== "assistant") continue;
-
-    const raw = String(msg?.content || "");
-    const cleanText = extractMapStopsJson(raw).cleanText;
-
-    const itineraryish = detectSaveableItineraryText(cleanText);
-    if (!itineraryish) continue;
-
-    let resolved = false;
-
-    for (let j = i + 1; j < history.length; j += 1) {
-      const later = history[j];
-      const laterText = String(later?.content || "");
-
-      if (isPendingResolvedMessage(laterText)) {
-        resolved = true;
-        break;
-      }
-    }
-
-    latestCandidate = {
-      cleanText,
-      resolved,
-      index: i,
-    };
-  }
-
-  if (!latestCandidate || latestCandidate.resolved) return null;
+  const latestCandidate = findLatestItinerary(history);
+  if (!latestCandidate || latestCandidate.outcome) return null;
 
   const itineraryText = latestCandidate.cleanText;
   const nextUserPrompt =
@@ -811,8 +752,6 @@ export default function ChatPage() {
   const [conflictInfo, setConflictInfo] = useState(null);
   const [awaitingNewDates, setAwaitingNewDates] = useState(false);
   const [optimisticMessages, setOptimisticMessages] = useState([]);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState("login");
   const [locationPrompt, setLocationPrompt] = useState(null);
   const [locationBusy, setLocationBusy] = useState(false);
 
@@ -889,28 +828,6 @@ export default function ChatPage() {
 
     prevRouteChatIdRef.current = next;
   }, [chatId, setPending]);
-
-  useEffect(() => {
-  if (!loading && user) {
-    setAuthModalOpen(false);
-  }
-}, [loading, user]);
-
-useEffect(() => {
-  const qs = new URLSearchParams(location.search || "");
-  const authMode = qs.get("auth");
-
-  if (!authMode) return;
-  if (loading) return;
-  if (user) return;
-
-  setAuthModalMode(authMode === "signup" ? "signup" : "login");
-  setAuthModalOpen(true);
-
-  qs.delete("auth");
-  const next = qs.toString();
-  nav(`${location.pathname}${next ? `?${next}` : ""}`, { replace: true });
-}, [location.key, loading, user, nav, location.pathname, location.search]);
 
   useEffect(() => {
     const nextId = chatId || null;
@@ -1094,8 +1011,8 @@ useEffect(() => {
     } catch {}
   }
 
-  async function onSaveItinerary() {
-    if (!pending?.text || itineraryBusy) return;
+  async function onSaveItinerary(itinerary = pending) {
+    if (!itinerary?.text || itineraryBusy) return;
 
     if (!user) {
       toast.error("Log in to save this itinerary.");
@@ -1103,7 +1020,7 @@ useEffect(() => {
       return;
     }
 
-    if (!pending.tripStart || !pending.tripEnd) {
+    if (!itinerary.tripStart || !itinerary.tripEnd) {
       await addAssistant(
         chatIdRef.current,
         "I can’t save this itinerary yet because it’s missing **Trip dates (start + end)**. Please regenerate it with ISO dates like:\n\nTrip dates: 2026-03-10 to 2026-03-10"
@@ -1113,7 +1030,7 @@ useEffect(() => {
 
     setItineraryBusy(true);
     try {
-      const res = await savePending({ uid: user.uid, title: pending.title });
+      const res = await savePending({ uid: user.uid, title: itinerary.title, itinerary });
 
       if (res?.ok === false && res?.reason === "past-date") {
         await addAssistant(
@@ -1144,6 +1061,12 @@ useEffect(() => {
       await addAssistant(
         chatIdRef.current,
         "I didn’t receive a clear save confirmation. If it didn’t save, tap **Save** again."
+      );
+    } catch (err) {
+      console.error("Saving the itinerary failed:", err?.code || err?.message || err);
+      await addAssistant(
+        chatIdRef.current,
+        "I couldn’t save this itinerary. Check your connection, then tap **Save** again."
       );
     } finally {
       setItineraryBusy(false);
@@ -1283,6 +1206,22 @@ useEffect(() => {
         return;
       }
 
+
+      if (!pending?.text && isSaveCommand(msg)) {
+        const history = [...messagesRef.current, { role: "user", content: msg }];
+        const latest = findLatestItinerary(history);
+        if (latest) {
+          if (user) await addUser(id, msg, { skipLocal: startedNewPersistedChat });
+          else setMessages((prev) => [...prev, { role: "user", content: msg }]);
+
+          if (latest.outcome === "saved") {
+            await addAssistant(chatIdRef.current, "That itinerary is already saved. You can view it in **Saved Itinerary**.");
+          } else {
+            await onSaveItinerary(rebuildPendingFromMessages(history));
+          }
+          return;
+        }
+      }
 
       if (pending?.text) {
         if (conflictInfo && looksLikeConflictQuestion(msg)) {
@@ -1680,12 +1619,6 @@ return (
       itineraryBusy={itineraryBusy}
       canSaveItinerary={!!user}
       showGuestAuthBar={false}
-    />
-
-    <AuthModal
-      open={authModalOpen}
-      mode={authModalMode}
-      onClose={() => setAuthModalOpen(false)}
     />
 
     {locationPrompt ? (

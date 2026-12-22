@@ -9,7 +9,7 @@ Travelmate AI is a travel-planning app with chat-based itinerary planning, saved
 - Node.js 20 Cloud Functions API
 - Photon place search, Nominatim reverse geocoding, Overpass nearby places, and OSRM routing
 - Open-Meteo weather
-- Configurable AI provider: Ollama locally, or Gemini with a server-side key
+- Configurable AI providers: Ollama locally, free Gemini models (primary + fallback) when hosted, plus OpenAI and Groq adapters
 
 ## Local Setup
 
@@ -59,11 +59,19 @@ The demo project ID prevents accidental access to live Firebase resources. The F
 
 ## Optional Hosted AI
 
-Ollama is the no-key default. For a hosted demo, choose one hosted provider in `apps/functions/.env` and keep its key out of the frontend:
+Ollama is the no-key default. The deployed site uses two free Gemini models, each with its own free quota. Set these backend-only values in `apps/functions/.env` (or the Vercel API project's environment variables):
 
-- **Gemini:** create a key in [Google AI Studio](https://aistudio.google.com/app/apikey), set `AI_PROVIDER=gemini`, `AI_MODEL=gemini-2.5-flash`, and `GEMINI_API_KEY=...`. Free-tier quotas are model/project-specific and shown in AI Studio; they are not guaranteed. Keep billing disabled for the no-billing hosted demo. The backend limits chat to 10 requests/minute per IP and honors provider `Retry-After` responses.
+```dotenv
+AI_PROVIDER=gemini
+AI_MODEL=gemini-3.5-flash-lite
+AI_FALLBACK_PROVIDER=gemini
+AI_FALLBACK_MODEL=gemini-3.1-flash-lite
+AI_MAX_TOKENS=4096
+LLM_FIRST_INTAKE=1
+GEMINI_API_KEY=your-gemini-api-key
+```
 
-Optional fallback configuration is available through `AI_FALLBACK_PROVIDER`, `AI_FALLBACK_MODEL`, and `AI_FALLBACK_BASE_URL`. Fallbacks are only attempted after primary-provider errors. Never put the Gemini key in a `VITE_*` variable.
+The primary model is attempted first; on provider errors (retired model, quota, overload), the backend attempts the fallback model and logs both failures. `openai` and `groq` (`openai/gpt-oss-120b`) are also supported providers, but OpenAI is paid and Groq's free 8K tokens/minute cannot fit the itinerary prompt. Create the Gemini key in [Google AI Studio](https://aistudio.google.com/app/apikey); its free-tier model quota varies by project/model and is not guaranteed. The backend limits chat to 10 requests/minute per IP and propagates provider `Retry-After` when the request cannot be served. Keep keys server-side; never put them in `VITE_*` variables. Keep Ollama as `AI_PROVIDER=ollama` for the completely local, no-key path.
 
 ## Free Data Services
 
@@ -88,9 +96,24 @@ Local: run Firebase Auth, Firestore, Storage, and Functions emulators with Ollam
 
 Hosted demo: Firebase Auth and Firestore can stay on Spark, but Cloud Functions and Firebase Storage require Blaze. A Render backend would need a standalone Express refactor estimated at 1-2 engineering days.
 
-A no-billing demo can use a static frontend host (Firebase Hosting Spark, Vercel, or Netlify) with Firebase Auth and Firestore on Spark, plus a separate free backend host. Firebase Auth/Firestore Spark quotas are finite (Firestore currently includes 1 GiB storage, 50,000 reads/day, and 20,000 writes/deletes per day; Auth limits depend on provider). Firebase Cloud Functions requires Blaze, and Firebase Storage requires Blaze, so neither is suitable for the strict no-billing hosted path. Avatar uploads therefore work with the local Storage emulator but are unavailable on a Spark-only deployment.
+A no-billing demo can use a static frontend host (Firebase Hosting Spark, Vercel, or Netlify) with Firebase Auth and Firestore on Spark, plus a separate free backend host. Firebase Auth/Firestore Spark quotas are finite (Firestore currently includes 1 GiB storage, 50,000 reads/day, and 20,000 writes/deletes per day; Auth limits depend on provider). Firebase Cloud Functions requires Blaze, and Firebase Storage requires Blaze, so neither is suitable for the strict no-billing hosted path. Profile photos don't need Storage: they are cropped to 256px and stored in Firestore.
 
 The current backend remains a Firebase Function for local emulation. Moving it to standalone Express for a Render free web service is a moderate refactor: roughly 1-2 engineering days, including replacing the Functions export/secret/scheduler wrappers, porting the reminder worker to an external scheduler or disabling it for the demo, and validating Firebase Admin auth and CORS. It is not part of this migration. Render free web services sleep after 15 minutes idle, may take about a minute to wake, and use ephemeral storage; this is suitable for a portfolio demo, not a production SLA.
+
+## Deploy to Vercel (free)
+
+This path costs $0: Vercel Hobby (two projects), Firebase Spark (Auth, Firestore, FCM only), Gemini as the primary AI with Groq as the fallback, and a free external cron for reminders. Vercel Hobby is for non-commercial use.
+
+**For a step-by-step walkthrough with all the details, see [`docs/DEPLOY_VERCEL_MANUAL_CHECKLIST.md`](docs/DEPLOY_VERCEL_MANUAL_CHECKLIST.md).**
+
+Quick summary of the process:
+1. Set up **Firebase (Spark plan):** create a project, enable Email/Password and Google auth, deploy Firestore rules, create a service-account key.
+2. Generate **AI keys:** Gemini (free tier, no card) and Groq (free tier, no card).
+3. Create **API project** on Vercel with root `apps/functions`. Set environment variables for AI keys, Firebase credentials, and cron secret.
+4. Create **Web project** on Vercel with root `apps/web`. Set Firebase config and API URL.
+5. Set up **cron reminders** with [cron-job.org](https://cron-job.org) to call the API every 5 minutes.
+
+Never put the service-account JSON or AI keys in `VITE_*` variables or commit them. The in-memory rate limiter is per serverless instance, which is fine for a demo.
 
 ## Screenshots
 

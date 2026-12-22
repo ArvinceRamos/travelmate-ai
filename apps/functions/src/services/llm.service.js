@@ -1,4 +1,5 @@
 const { getAIClient, settingsFor } = require("./aiProvider.service");
+const { AsyncLocalStorage } = require("async_hooks");
 const fs = require("fs");
 const path = require("path");
 const {
@@ -23,6 +24,7 @@ const {
   isLikely24HourPlace,
 } = require("./maps.service");
 const { classifyTravelIntentShadow } = require("./intent.service");
+const { buildSaveStatusReply, isSaveCommand } = require("../utils/saveClaims");
 const {
   understandTripIntent,
   applyTripUnderstandingToMerged,
@@ -424,7 +426,7 @@ function buildDeterministicCostBreakdown({ budgetTier, days, includeNightlife = 
 // evening markets, drinks, or similar evening entertainment.
 function shouldIncludeNightlifeInCostBreakdown(messages = []) {
   const text = String(activeUserConversationText(messages) || "").toLowerCase();
-  const explicitNightlife = /\b(nightlife|bar|bars|club|clubs|rooftop|night\s*market|live\s+music|drink|drinks|pub|pubs)\b/.test(text);
+  const explicitNightlife = /\b(nightlife|night\s*out|bars?|(?:night)?clubs?|clubbing|partying|part(?:y|ies)(?!\s+of\b)|rooftop|night\s*market|live\s+music|drinks?|drinking|pubs?)\b/.test(text);
   return Boolean(explicitNightlife);
 }
 
@@ -583,7 +585,8 @@ function ensureCostBreakdownPresent(reply = "", messages = []) {
 // user has their own house/place in the destination.
 function detectLocalTripFromMessages(messages = []) {
   const details = buildConfirmedTripDetailsForValidation(messages);
-  const summary = latestConfirmedBlueprintText(messages);
+  // "**Transport:** Local transport only" must read like "Transport: Local transport only".
+  const summary = latestConfirmedBlueprintText(messages).replace(/\*\*/g, "");
   const convo = `${summary}\n${activeUserConversationText(messages)}`;
   const origin = String(details.origin || "").toLowerCase().replace(/\s+/g, " ").trim();
   const destination = String(details.destinationName || "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -610,7 +613,7 @@ function detectLocalTripFromMessages(messages = []) {
     return false;
   }
   const summaryFlagsLocal =
-    /\b(?:Accommodation:\s*Not\s+needed(?:\s*[\/-]\s*|\s+)?(?:local|home(?:[\s-]+based)?)\s+trip|Transport:\s*Local\s+transport\s+only|Accommodation:\s*Not\s+needed)\b/i.test(summary);
+    /\b(?:Accommodation:\s*Not\s+needed(?:\s*[\/-]\s*|\s+)?(?:local|home(?:[\s-]+based)?)\s+trip|Transport:\s*Local\s+transport\s+only|Accommodation:\s*Not\s+needed|(?:Lodging|Stay):\s*(?:Not\s+needed|(?:Local\s+)?day\s+trip|Local\s+trip))\b/i.test(summary);
   const userSaidLocal =
     /\b(?:i|we)\s+(?:have|own|got|already\s+have)\s+(?:a\s+|an\s+|my\s+|our\s+|the\s+)?(?:house|home|condo|apartment|flat|place|room|villa|cottage|unit)\s+(?:in|at|near)\s+/i.test(convo) ||
     /\b(?:i|we)\s+live\s+(?:in|at|near|around)\b/i.test(convo) ||
@@ -2820,7 +2823,8 @@ function previousAssistantIsBlueprint(messages = []) {
 function previousAssistantAskedExactGenerateItineraryCta(messages = []) {
   const lastAssistant = [...messages].reverse().find((m) => m && m.role === "assistant");
   const text = String(lastAssistant?.content || "").trim();
-  return /(?:Should I generate (?:the full itinerary|the updated \d{1,2}-day itinerary) now\?|Ready for me to generate (?:the full itinerary|the updated \d{1,2}-day itinerary|the itinerary)\?|Want me to generate .*itinerary.*\?|Shall I turn this into .*itinerary.*\?|Ready for the itinerary draft based on this summary\?)\s*$/i.test(text);
+  // Models phrase the closing question freely ("Would you like me to generate your full itinerary now?").
+  return /(?:Should I (?:generate|build|create|draft) .*itinerary.*\?|Ready (?:for me )?to (?:generate|build|create) .*itinerary.*\?|(?:Want|Would you like|Do you want|Shall I|Should I) (?:me to )?(?:generate|build|create|draft|turn this into) .*itinerary.*\?|Shall I turn this into .*itinerary.*\?|Ready for the itinerary draft based on this summary\?)\**\s*$/i.test(text);
 }
 
 function latestUserExplicitlyRequestsItineraryGeneration(text = "") {
@@ -13449,7 +13453,12 @@ function buildConfirmedTripDetailsForValidation(messages = []) {
     cleanSummaryValue(extractSummaryFieldValue(latestSummary, labels)) ||
     cleanSummaryValue(extractProviderFreeFallbackFieldFromMessages(sourceMessages, labels));
   const summaryBase = summaryField(["Hotel/base", "Base", "Accommodation"]);
-  const summaryOrigin = summaryField(["Origin", "Starting point"]);
+  // "Origin & Start: Cebu, starting now" carries the place first.
+  const summaryOrigin =
+    summaryField(["Origin", "Starting point"]) ||
+    summaryField(["Origin & Start", "Origin and Start", "Origin/Start"])
+      .replace(/\s*[,;(•–-]\s*(?:start|leav|depart|now|today|\d{1,2}(?::\d{2}|\s*[ap]m)).*$/i, "")
+      .trim();
   const summaryBudget = summaryField(["Budget"]);
   const summaryTravelers = summaryField(["Travelers", "Travellers"]);
   const summaryStart = summaryField(["Start", "Start time"]);
@@ -16953,6 +16962,46 @@ function getItineraryProviderValidationSkipReason(stop = {}, activity = null) {
   return "";
 }
 
+// Each stop can take several free-geocoder searches and the repair loop re-validates
+// several times; unbounded, that pushed a single turn past the 120s function limit.
+const STOP_RESOLUTION_CONCURRENCY = 4;
+const STOP_RESOLUTION_BUDGET_MS = 20_000;
+const STOP_VALIDATION_TURN_BUDGET_MS = 30_000;
+const STOP_RESOLUTION_TIMED_OUT = Symbol("stop-resolution-timed-out");
+
+async function resolveItineraryStopsWithinBudget(stops = [], anchor = {}, timeZone = "") {
+  const results = new Map();
+  const turnDeadline = chatTurnState.getStore()?.stopValidationDeadline || Infinity;
+  const deadline = Math.min(Date.now() + STOP_RESOLUTION_BUDGET_MS, turnDeadline);
+  const queue = [...stops];
+  const worker = async () => {
+    while (queue.length) {
+      const stop = queue.shift();
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        results.set(stop, STOP_RESOLUTION_TIMED_OUT);
+        continue;
+      }
+      let timer;
+      try {
+        results.set(stop, await Promise.race([
+          resolveItineraryStopPlace(stop, anchor, timeZone),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(STOP_RESOLUTION_TIMED_OUT), remainingMs); }),
+        ]));
+      } catch (e) {
+        console.warn("[Places] resolveItineraryStopPlace failed:", String(e?.message || e || ""));
+        results.set(stop, null);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(STOP_RESOLUTION_CONCURRENCY, queue.length) }, worker));
+  const timedOut = [...results.values()].filter((value) => value === STOP_RESOLUTION_TIMED_OUT).length;
+  if (timedOut) console.warn("[Places] itinerary stop validation hit its time budget", { timedOut, total: stops.length });
+  return results;
+}
+
 async function validateItineraryStopsAgainstProviderHours(replyText = "", validatedMapStops = null, options = {}) {
   if (!validatedMapStops || typeof validatedMapStops !== "object") {
     return { mapStops: validatedMapStops, violations: [] };
@@ -16973,15 +17022,23 @@ async function validateItineraryStopsAgainstProviderHours(replyText = "", valida
   const violations = [];
   const anchor = normalizeItineraryMapAnchor(validatedMapStops.anchor || {}, replyText);
   const timeZone = String(options.timeZone || "").trim();
+  const nightlifeRequested = shouldIncludeNightlifeInCostBreakdown(options.messages || []);
+  const allStops = Array.isArray(validatedMapStops.mapStops) ? validatedMapStops.mapStops : [];
+  const stopsToResolve = allStops.filter((stop) => {
+    const activity = activityIndex.get(`${stop.day}|${stop.order}`.toLowerCase());
+    return activity && !getItineraryProviderValidationSkipReason(stop, activity);
+  });
+  const resolvedByStop = await resolveItineraryStopsWithinBudget(stopsToResolve, anchor, timeZone);
 
-  for (const stop of Array.isArray(validatedMapStops.mapStops) ? validatedMapStops.mapStops : []) {
+  for (const stop of allStops) {
     const activity = activityIndex.get(`${stop.day}|${stop.order}`.toLowerCase());
     if (!activity) {
       enrichedStops.push(stop);
       continue;
     }
 
-    const validationSkipReason = getItineraryProviderValidationSkipReason(stop, activity);
+    const validationSkipReason = getItineraryProviderValidationSkipReason(stop, activity) ||
+      (resolvedByStop.get(stop) === STOP_RESOLUTION_TIMED_OUT ? "provider_time_budget" : "");
     if (validationSkipReason) {
       const nextStop = {
         ...stop,
@@ -16993,13 +17050,7 @@ async function validateItineraryStopsAgainstProviderHours(replyText = "", valida
       continue;
     }
 
-    let resolvedPlace = null;
-    try {
-      resolvedPlace = await resolveItineraryStopPlace(stop, anchor, timeZone);
-    } catch (e) {
-      console.warn("[Places] resolveItineraryStopPlace failed:", String(e?.message || e || ""));
-      resolvedPlace = null;
-    }
+    const resolvedPlace = resolvedByStop.get(stop) || null;
 
     const nextStop = { ...stop };
     if (resolvedPlace?.id) nextStop.placeId = resolvedPlace.id;
@@ -17019,6 +17070,15 @@ async function validateItineraryStopsAgainstProviderHours(replyText = "", valida
       const stopLabel = String(stop.label || stop.query || "");
       const isReligiousSite = /\b(?:church|cathedral|basilica|shrine|chapel|parish|mosque|temple|monastery|convent|sanctuary|santuario|iglesia)\b/i.test(stopLabel);
       if (isReligiousSite) {
+        continue;
+      }
+
+      // Clubs and bars are poorly covered by OpenStreetMap. Dropping one here would
+      // silently remove the nightlife the traveler asked for.
+      if (
+        nightlifeRequested &&
+        /\b(?:bars?|pubs?|(?:night)?clubs?|clubbing|nightlife|lounge|live\s+music|speakeasy|rooftop|brewery|party)\b/i.test(`${stopLabel} ${activity.note || ""}`)
+      ) {
         continue;
       }
 
@@ -19092,7 +19152,8 @@ async function callChatCompletion(client, { model, messages, temperature, max_co
         err?.code === "ETIMEDOUT" ||
         err?.name === "APIConnectionTimeoutError";
 
-      if (!retriable || attempt === MAX_ATTEMPTS) break;
+      // Primary and fallback already both failed inside complete(); retrying doubles the calls.
+      if (!retriable || attempt === MAX_ATTEMPTS || err?.fallbackError) break;
 
       const retryAfter = err?.retryAfter || err?.headers?.["retry-after"];
       const retryAfterMs = retryAfter
@@ -19296,7 +19357,7 @@ async function rewriteItineraryStrict(client, { model, originalReply, baseMessag
     model,
     messages: repairMessages,
     temperature: 0.2,
-    max_completion_tokens: 2500,
+    max_completion_tokens: Math.max(2500, getAIMaxTokens()),
   });
 }
 
@@ -19314,7 +19375,7 @@ async function rewriteItineraryToRemoveDuplicates(client, { model, reply, duplic
     const repaired = await callChatCompletion(client, {
       model,
       temperature: 0.2,
-      max_completion_tokens: 2500,
+      max_completion_tokens: Math.max(2500, getAIMaxTokens()),
       messages: [
         { role: "system", content: TRAVEL_ONLY_SYSTEM_PROMPT },
         ...contextMessages,
@@ -20578,7 +20639,7 @@ async function buildItineraryProviderCandidateContext({ messages = [], latestUse
 // fall through to places search or the non-travel guard.
 // Returns { resolved: false } to let existing logic proceed.
 // ============================================================
-function resolveHighPriorityIntent(lastUser, { profileDoc, continuity, placesContext, activeRouteContext, isGenericLivePlacesMessage }) {
+function resolveHighPriorityIntent(lastUser, { messages, profileDoc, continuity, placesContext, activeRouteContext, isGenericLivePlacesMessage }) {
   // --- Profile / memory: highest priority, must never leak to places ---
   if (looksLikeUsedProfileDetailsQuestion(lastUser)) {
     return { resolved: true, reply: buildUsedProfileDetailsReply(profileDoc), intent: "profile-usage" };
@@ -20593,13 +20654,8 @@ function resolveHighPriorityIntent(lastUser, { profileDoc, continuity, placesCon
   }
 
   // --- Save explanation / correction ---
-  if (looksLikeUnexpectedSaveQuestion(lastUser)) {
-    return {
-      resolved: true,
-      reply:
-        "You're right to ask. I saved it because your previous reply was interpreted as a save confirmation, but that was too aggressive. I should only save when you clearly say to save it or tap Save.",
-      intent: "save-explanation",
-    };
+  if (looksLikeUnexpectedSaveQuestion(lastUser) || isSaveCommand(lastUser)) {
+    return { resolved: true, reply: buildSaveStatusReply(messages), intent: "save-status" };
   }
 
   // --- Ordinal / numbered place selection from displayed results ---
@@ -20773,7 +20829,15 @@ function buildDeterministicCutoffSummaryRecovery(messages = []) {
   return buildCanonicalIntakeBlueprintReply({ tripContext, pendingEdits: [] }, messages);
 }
 
-async function llmChat(messages, options = {}) {
+// Per-turn state shared by helpers deep in the pipeline (e.g. the stop-validation time budget).
+const chatTurnState = new AsyncLocalStorage();
+
+function llmChat(messages, options = {}) {
+  if (chatTurnState.getStore()) return runLlmChat(messages, options);
+  return chatTurnState.run({ stopValidationDeadline: Date.now() + STOP_VALIDATION_TURN_BUDGET_MS }, () => runLlmChat(messages, options));
+}
+
+async function runLlmChat(messages, options = {}) {
   const client = getAIProviderClient();
 
 const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content || "";
@@ -21137,6 +21201,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
 
   // --- HIGH-PRIORITY INTENT RESOLUTION (runs before all branch logic) ---
   const highPriority = resolveHighPriorityIntent(lastUser, {
+    messages,
     profileDoc,
     continuity,
     placesContext,
@@ -24027,7 +24092,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
 
     if (validatedMapStops && !skipProviderHoursValidation) {
       let providerValidation = await validateItineraryStopsAgainstProviderHours(reply, validatedMapStops, {
-        timeZone,
+        timeZone, messages,
       });
 
       validatedMapStops = providerValidation.mapStops || validatedMapStops;
@@ -24052,7 +24117,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
           providerValidation = await validateItineraryStopsAgainstProviderHours(
             reply,
             validatedMapStops,
-            { timeZone }
+            { timeZone, messages }
           );
           validatedMapStops = providerValidation.mapStops || validatedMapStops;
           remainingProviderViolations = Array.isArray(providerValidation.violations)
@@ -24120,7 +24185,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
           }
 
           providerValidation = await validateItineraryStopsAgainstProviderHours(reply, validatedMapStops, {
-            timeZone,
+            timeZone, messages,
           });
           validatedMapStops = providerValidation.mapStops || validatedMapStops;
           remainingProviderViolations = Array.isArray(providerValidation.violations)
@@ -24149,7 +24214,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
             const reValidation = await validateItineraryStopsAgainstProviderHours(
               reply,
               validatedMapStops,
-              { timeZone }
+              { timeZone, messages }
             );
             validatedMapStops = reValidation.mapStops || validatedMapStops;
             remainingProviderViolations = Array.isArray(reValidation.violations)
@@ -24206,7 +24271,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
             const emergencyValidation = await validateItineraryStopsAgainstProviderHours(
               reply,
               validatedMapStops,
-              { timeZone }
+              { timeZone, messages }
             );
             validatedMapStops = emergencyValidation.mapStops || validatedMapStops;
             remainingProviderViolations = Array.isArray(emergencyValidation.violations)
@@ -24242,7 +24307,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
             const removalValidation = await validateItineraryStopsAgainstProviderHours(
               reply,
               validatedMapStops,
-              { timeZone }
+              { timeZone, messages }
             );
             validatedMapStops = removalValidation.mapStops || validatedMapStops;
             remainingProviderViolations = Array.isArray(removalValidation.violations)
@@ -24442,7 +24507,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
           let postOverlapValidation = await validateItineraryStopsAgainstProviderHours(
             reply,
             validatedMapStops,
-            { timeZone }
+            { timeZone, messages }
           );
           validatedMapStops = postOverlapValidation.mapStops || validatedMapStops;
           let postOverlapViolations = Array.isArray(postOverlapValidation.violations)
@@ -24467,7 +24532,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
               postOverlapValidation = await validateItineraryStopsAgainstProviderHours(
                 reply,
                 validatedMapStops,
-                { timeZone }
+                { timeZone, messages }
               );
               validatedMapStops = postOverlapValidation.mapStops || validatedMapStops;
               postOverlapViolations = Array.isArray(postOverlapValidation.violations)
@@ -24496,7 +24561,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
             postOverlapValidation = await validateItineraryStopsAgainstProviderHours(
               reply,
               validatedMapStops,
-              { timeZone }
+              { timeZone, messages }
             );
             validatedMapStops = postOverlapValidation.mapStops || validatedMapStops;
             postOverlapViolations = Array.isArray(postOverlapValidation.violations)
@@ -24518,7 +24583,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
               postOverlapValidation = await validateItineraryStopsAgainstProviderHours(
                 reply,
                 validatedMapStops,
-                { timeZone }
+                { timeZone, messages }
               );
               validatedMapStops = postOverlapValidation.mapStops || validatedMapStops;
               postOverlapViolations = Array.isArray(postOverlapValidation.violations)
@@ -25535,10 +25600,10 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
     proseOnly = mergeStationsOfTheCrossStops(proseOnly);
     proseOnly = dropCrossDayExactDuplicateStops(proseOnly);
     proseOnly = collapseAdjacentSameLandmarkStops(proseOnly);
-    finalReply = dropZigzagCityStopsFromFarClusterDay(finalReply, messages);
-    finalReply = stripUnrequestedBantayanStopsFromCebuItinerary(finalReply, messages);
-    finalReply = stripWeakFillerStops(finalReply);
-    finalReply = applyFinalItineraryQualityGate(finalReply, messages);
+    proseOnly = dropZigzagCityStopsFromFarClusterDay(proseOnly, messages);
+    proseOnly = stripUnrequestedBantayanStopsFromCebuItinerary(proseOnly, messages);
+    proseOnly = stripWeakFillerStops(proseOnly);
+    proseOnly = applyFinalItineraryQualityGate(proseOnly, messages);
     if (/\b23:59[\u2013-]23:59\b/.test(proseOnly)) {
       console.error("[Itinerary] BLOCKED: 23:59-23:59 leaked to user output");
       return (
@@ -25578,6 +25643,7 @@ const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content
 }
 module.exports = {
   llmChat,
+  previousAssistantAskedExactGenerateItineraryCta,
   callChatCompletion,
   looksTravel,
   looksLikeClosedPlaceReport,
