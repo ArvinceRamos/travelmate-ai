@@ -381,7 +381,7 @@ async function sendPushToUser({ uid, title, body, data }) {
   };
 
   try {
-    const resp = await admin.messaging().sendMulticast({ tokens, ...payload });
+    const resp = await admin.messaging().sendEachForMulticast({ tokens, ...payload });
 
     const bad = [];
     resp.responses.forEach((r, idx) => {
