@@ -6,6 +6,8 @@ import { useNotifications } from "../features/notifications/notificationsStore.j
 import { useNavigate } from "react-router-dom";
 import { buildItineraryTitle, extractTripMetaFromText, titleLooksBad } from "../utils/tripMeta";
 import { isDayHeader, parseItinerary } from "../utils/itineraryParse";
+import { clearStoredFcmToken, enableWebPush } from "../notifications/fcm.js";
+import { registerPush } from "../notifications/registerPush.js";
 
 function parseAppendixLine(line) {
   const cleaned = String(line || "")
@@ -228,25 +230,9 @@ function isTripEnded(tripEnd) {
   return tripEnd < getTodayISO();
 }
 
-async function requestBrowserNotificationPermission() {
-  if (typeof window === "undefined" || typeof Notification === "undefined") {
-    return { ok: false, status: "unsupported" };
-  }
-
-  if (Notification.permission === "granted") return { ok: true, status: "granted" };
-  if (Notification.permission === "denied") return { ok: false, status: "denied" };
-
-  try {
-    const p = await Notification.requestPermission();
-    return { ok: p === "granted", status: p };
-  } catch {
-    return { ok: false, status: "error" };
-  }
-}
-
 export default function ItineraryPage() {
   const { items, activeId, setActiveId, deleteItinerary, updateItinerary, toggleDone } = useItinerary();
-  const { enableItineraryReminders } = useNotifications();
+  const { enableItineraryReminders, savePushToken } = useNotifications();
   const nav = useNavigate();
 
   const saved = Array.isArray(items) ? items : [];
@@ -432,8 +418,11 @@ export default function ItineraryPage() {
         return;
       }
 
-      const perm = await requestBrowserNotificationPermission();
-      const blocked = perm.status === "denied" || perm.status === "unsupported";
+      const push = await registerPush({
+        enable: enableWebPush,
+        savePushToken,
+        clearToken: clearStoredFcmToken,
+      });
 
       const out = await enableItineraryReminders({
         itineraryText: active.text,
@@ -465,8 +454,7 @@ export default function ItineraryPage() {
           from: "itinerary",
           itineraryId: active.id,
           scheduledFor: active.title || "Itinerary",
-          permission: perm.status || null,
-          blocked,
+          push: push.status,
         },
       });
     } finally {

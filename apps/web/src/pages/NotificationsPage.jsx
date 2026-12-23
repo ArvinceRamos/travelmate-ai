@@ -8,7 +8,8 @@ import {
   extractTimedItemsByDay,
   extractPeriodItemsByDay,
 } from "../features/notifications/notificationsStore.jsx";
-import { enableWebPush, getStoredFcmToken } from "../notifications/fcm.js";
+import { clearStoredFcmToken, enableWebPush, getStoredFcmToken } from "../notifications/fcm.js";
+import { PUSH_MESSAGES, registerPush } from "../notifications/registerPush.js";
 
 const BANNER_KEY = "tm_notifications_banner_v4";
 const BANNER_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -140,7 +141,11 @@ export default function NotificationsPage() {
   } = useNotifications();
 
   const [banner, setBanner] = useState(() => safeLoadBanner());
-  const [fcmToken, setFcmToken] = useState(() => getStoredFcmToken());
+  const [pushStatus, setPushStatus] = useState(() => banner?.push || null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushReady = pushStatus
+    ? pushStatus === "ready"
+    : !!getStoredFcmToken() && window.Notification?.permission === "granted";
 
   const [activeItineraryId, setActiveItineraryId] = useState(null);
 
@@ -203,11 +208,11 @@ export default function NotificationsPage() {
         createdAtMs: Date.now(),
         scheduledFor: st.scheduledFor || "Itinerary",
         itineraryId: st.itineraryId || null,
-        permission: st.permission || null,
-        blocked: !!st.blocked,
+        push: st.push || null,
       };
       safeSaveBanner(nextBanner);
       setBanner(nextBanner);
+      setPushStatus(nextBanner.push);
       if (st.itineraryId) setActiveItineraryId(st.itineraryId);
     } else {
       const restored = safeLoadBanner();
@@ -305,21 +310,24 @@ export default function NotificationsPage() {
   }, [feed, nowTick]);
 
   async function onEnableBrowserNotif() {
+    if (pushBusy) return;
+    setPushBusy(true);
     try {
-      const out = await enableWebPush({
-        debug: true,
-        onToken: async (t) => {
-          setFcmToken(t);
-          try {
-            await savePushToken?.(t);
-          } catch {}
-        },
+      const { status } = await registerPush({
+        enable: enableWebPush,
+        savePushToken,
+        clearToken: clearStoredFcmToken,
       });
-
-      try {
-        setSettings?.({ ...settings, browserPushEnabled: out?.ok ? true : settings?.browserPushEnabled });
-      } catch {}
-    } catch {}
+      setPushStatus(status);
+      if (status === "ready") setSettings?.({ ...settings, browserPushEnabled: true });
+      if (banner) {
+        const nextBanner = { ...banner, push: status };
+        safeSaveBanner(nextBanner);
+        setBanner(nextBanner);
+      }
+    } finally {
+      setPushBusy(false);
+    }
   }
 
   function dismissBanner() {
@@ -412,19 +420,14 @@ export default function NotificationsPage() {
                       <Icon name="close" size={18} />
                     </button>
                   </div>
-                  {banner.blocked ? (
-                    <div className="tm-notifBanner__sub">Browser notifications are blocked. You’ll still get in-app reminders.</div>
-                  ) : banner.permission === "granted" ? (
-                    <div className="tm-notifBanner__sub">Browser notifications are allowed for this site.</div>
-                  ) : null}
                 </div>
               ) : null}
 
               <div className="tm-notifHeaderRow">
-                <button className="tm-miniBtn" type="button" onClick={onEnableBrowserNotif}>
-                  Enable browser notifications
+                <button className="tm-miniBtn" type="button" onClick={onEnableBrowserNotif} disabled={pushBusy}>
+                  {pushBusy ? "Setting up…" : "Enable browser notifications"}
                 </button>
-                {fcmToken ? <span className="tm-notifDatePill">Push ready</span> : null}
+                {pushReady ? <span className="tm-notifDatePill">Push ready</span> : null}
 
                 <button className="tm-miniBtn" type="button" onClick={() => nav("/itinerary")}>
                   Manage itineraries
@@ -434,6 +437,15 @@ export default function NotificationsPage() {
                   Refresh
                 </button>
               </div>
+
+              {PUSH_MESSAGES[pushStatus] ? (
+                <div
+                  className={`tm-notifPushNote${pushStatus === "ready" ? "" : " tm-notifPushNote--warn"}`}
+                  role="status"
+                >
+                  {PUSH_MESSAGES[pushStatus]}
+                </div>
+              ) : null}
 
               <div className="tm-notifPaneScroll tm-notifPaneScroll--left">
                 {sortedSources.length === 0 ? (

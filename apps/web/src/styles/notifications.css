@@ -68,6 +68,23 @@
   flex: 0 0 auto;
 }
 
+.tm-notifPushNote {
+  background: var(--mint-tint);
+  color: var(--mint-ink);
+  border-radius: var(--r-md);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  flex: 0 0 auto;
+}
+
+.tm-notifPushNote--warn {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
 /* Banner */
 .tm-notifBanner {
   background: var(--mint-tint);
@@ -89,13 +106,6 @@
   font-weight: 800;
   overflow-wrap: anywhere;
   min-width: 0;
-}
-
-.tm-notifBanner__sub {
-  margin-top: 4px;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
 }
 
 .tm-notifBanner__x {
@@ -470,6 +480,7 @@
 
   .tm-notificationsGrid--v3 {
     height: auto;
+    flex: 0 0 auto;
   }
 
   .tm-notifCol .card {

@@ -1,8 +1,10 @@
 // apps/web/src/notifications/fcm.js
 import { initializeApp, getApps } from "firebase/app";
 import { getMessaging, getToken, onMessage, isSupported } from "firebase/messaging";
+import { withTimeout } from "./registerPush.js";
 
 const TOKEN_KEY = "tm_fcm_token_v1";
+const TOKEN_TIMEOUT_MS = 20_000;
 
 export function getStoredFcmToken() {
   try {
@@ -49,7 +51,7 @@ function cfgFromEnv() {
 // ✅ This is the function your NotificationsPage calls
 export async function enableWebPush({ debug = false, onToken, onForegroundMessage } = {}) {
   const supported = await isSupported().catch(() => false);
-  if (!supported) return { ok: false, reason: "This browser does not support web push messaging." };
+  if (!supported) return { ok: false, unsupported: true, reason: "This browser does not support web push messaging." };
 
   // Must be triggered by a user click
   const permission = await Notification.requestPermission();
@@ -81,7 +83,10 @@ export async function enableWebPush({ debug = false, onToken, onForegroundMessag
 
   let token;
   try {
-    token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: swReg });
+    token = await withTimeout(
+      getToken(messaging, { vapidKey, serviceWorkerRegistration: swReg }),
+      TOKEN_TIMEOUT_MS
+    );
   } catch (e) {
     return {
       ok: false,
